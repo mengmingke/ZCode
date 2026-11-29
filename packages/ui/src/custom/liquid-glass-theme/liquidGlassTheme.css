@@ -1,5 +1,5 @@
 /*
- * [custom] liquid-glass-theme 液态玻璃主题。规格：docs/custom/liquid-glass-theme.md。
+ * 液态玻璃主题（自定义托管模块 liquid-glass-theme）。规格：docs/custom/liquid-glass-theme.md。
  *
  * 只在 <html> 同时带 theme-liquid-glass 与 dark 时生效；选择器特异度高于官方的
  * .theme-zai-dark / .dark，不依赖引入顺序。关闭开关或主题不是深色时没有规则命中。
