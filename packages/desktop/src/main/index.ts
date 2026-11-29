@@ -92,6 +92,7 @@ import {
   ZCODE_ENV,
   ZCODE_PRODUCT_FLAVOR,
   ZCODE_AUTO_UPDATE_ENABLED,
+  ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED, // [custom] no-auto-update
   DEFAULT_ZCODE_ENDPOINT_ORIGIN,
   DEFAULT_LOCALE,
   toZhOrEnLocale,
@@ -2507,7 +2508,11 @@ app.whenReady().then(async () => {
   // 不向 Preview 渠道提供更新。构建期未启用自动更新时同样不更新
   // （见 docs/desktop/build-time-optional-capabilities.md）。
   void initAutoUpdater({
-    enabled: ZCODE_PRODUCT_FLAVOR === "production" && ZCODE_AUTO_UPDATE_ENABLED,
+    // [custom] no-auto-update 自定义构建永不启用更新器，即使构建环境误设了 ZCODE_AUTO_UPDATE。
+    enabled:
+      ZCODE_PRODUCT_FLAVOR === "production" &&
+      ZCODE_AUTO_UPDATE_ENABLED &&
+      !ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED,
     onBeforeQuitAndInstall: async () => {
       notifyStabilityLifecycle("update_install");
       await prepareAppQuit("auto-update quitAndInstall", "update-install");
@@ -2831,8 +2836,12 @@ app.whenReady().then(async () => {
   // 是面向打包发布客户端的安全门，对未打包 dev 运行时无意义。打包版 app.isPackaged === true，
   // gate 照常生效，对真实用户零影响。
   const skipForceUpdateForLocalDevRuntime = !app.isPackaged;
+  // [custom] no-auto-update 自定义构建跳过强更：强更同样会把自定义版本换成官方版本。
+  const skipForceUpdateForCustomBuild = ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED;
   const forceUpdateGuardResult =
-    ZCODE_PRODUCT_FLAVOR === "production" && !skipForceUpdateForLocalDevRuntime
+    ZCODE_PRODUCT_FLAVOR === "production" &&
+    !skipForceUpdateForLocalDevRuntime &&
+    !skipForceUpdateForCustomBuild
       ? await maybeBlockStartupForForceUpdate({
           resolveZcodeJwtToken: () => autoUpdateCredentialService.load("zcodejwttoken"),
           locale: currentApplicationLocale,
@@ -2845,6 +2854,9 @@ app.whenReady().then(async () => {
       : { blocked: false };
   if (ZCODE_PRODUCT_FLAVOR !== "production") {
     logger.info("[force-update] Preview 跳过远端强制升级检查");
+  } else if (skipForceUpdateForCustomBuild) {
+    // [custom] no-auto-update
+    logger.info("[force-update] 自定义构建跳过远端强制升级检查");
   } else if (skipForceUpdateForLocalDevRuntime) {
     logger.info("[force-update] 本地 dev 构建（未打包）跳过远端强制升级检查");
   }

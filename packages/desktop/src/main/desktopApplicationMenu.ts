@@ -7,6 +7,7 @@ import {
   resolveLocaleFromLanguageTag,
   ZCODE_ENV,
   ZCODE_PRODUCT_FLAVOR,
+  ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED, // [custom] no-auto-update
   type DesktopCommandId,
   type Locale,
 } from "@zcode/shared";
@@ -121,7 +122,8 @@ function buildApplicationMenuTemplate(options: {
                 click: () => void options.executeDesktopCommand(DesktopCommandIds.ShowAbout),
               },
               // 更新入口跟随产品身份：Preview 禁用更新器，生产后端的 Preview 也不例外。
-              ...(ZCODE_PRODUCT_FLAVOR === "production"
+              // [custom] no-auto-update 自定义构建不露出更新入口。
+              ...(ZCODE_PRODUCT_FLAVOR === "production" && !ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED
                 ? [
                     {
                       id: CHECK_FOR_UPDATE_MENU_ID,
@@ -262,7 +264,8 @@ function buildApplicationMenuTemplate(options: {
                 label: getLabel(desktopMenuMessageIds.helpAbout),
                 click: () => void options.executeDesktopCommand(DesktopCommandIds.ShowAbout),
               },
-              ...(ZCODE_PRODUCT_FLAVOR === "production"
+              // [custom] no-auto-update 自定义构建不露出更新入口。
+              ...(ZCODE_PRODUCT_FLAVOR === "production" && !ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED
                 ? [
                     {
                       id: CHECK_FOR_UPDATE_MENU_ID,

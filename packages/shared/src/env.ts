@@ -11,6 +11,7 @@ declare const __ZCODE_PRODUCT_FLAVOR__: string;
 declare const __ZCODE_ARMS_RUM_ENDPOINT__: string;
 declare const __ZCODE_TELEMETRY_REPORT_ENDPOINT__: string;
 declare const __ZCODE_AUTO_UPDATE_ENABLED__: boolean;
+declare const __ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED__: boolean; // [custom] no-auto-update
 
 export function normalizeZCodeEnv(value: string | undefined): ZCodeEnv {
   return value?.trim().toLowerCase() === "production" ? "production" : "test";
@@ -66,6 +67,12 @@ export const ZCODE_TELEMETRY_REPORT_ENDPOINT: string =
 /** 桌面自动更新是否启用。 */
 export const ZCODE_AUTO_UPDATE_ENABLED: boolean =
   typeof __ZCODE_AUTO_UPDATE_ENABLED__ !== "undefined" ? __ZCODE_AUTO_UPDATE_ENABLED__ : false;
+// [custom] no-auto-update 自定义构建压制桌面自动更新：自建包连的是官方更新源，更新后会被换成官方版本。
+// 未注入 define 的环境（单测、web、CLI）得到 false，官方行为不变。规则见 docs/custom/no-auto-update.md。
+export const ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED: boolean =
+  typeof __ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED__ !== "undefined"
+    ? __ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED__
+    : false;
 
 /** 将本地运行态与编译期 ZCODE_ENV 映射为 ARMS 控制台识别的上报环境标签 */
 export function mapZCodeEnvToArmsRumEnv(runtimeEnv: ZCodeRuntimeEnv): ArmsRumEnv {

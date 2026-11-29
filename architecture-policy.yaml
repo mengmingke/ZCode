@@ -2616,3 +2616,8 @@ exceptions:
     paths:
       - apps/zcode-cli/packages/cli/src/browser-state-option.ts
     reason: --browser-state 与 --no-browser-state 的参数校验与来源解析（docs/browser-use/2026-11-17-cli-browser-state-spec.md §4），只被已有 unmanaged 的 CLI 入口 run.ts 调用。不新增模块边界或状态 owner；接管整个 zcode-cli 不在本次范围内。
+  - id: custom-no-auto-update-desktop-update-menu # [custom] no-auto-update
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/lib/desktopUpdateMenu.ts
+    reason: 自定义分支只给本文件的 shouldShowDesktopUpdateEntry 增加一个编译期开关参数，让自定义构建不露出"检查更新"入口（docs/custom/no-auto-update.md）。不新增模块边界或状态 owner；接管整个 ui 未受管模块不在本次范围内。

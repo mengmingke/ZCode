@@ -1,4 +1,5 @@
 import {
+  ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED, // [custom] no-auto-update
   ZCODE_PRODUCT_FLAVOR,
   type ZCodeProductFlavor,
   type UpdateStatePayload,
@@ -7,8 +8,10 @@ import {
 // 更新入口跟随产品身份而不是后端环境：Preview 身份（含生产后端的 Preview）禁用更新器。
 export function shouldShowDesktopUpdateEntry(
   flavor: ZCodeProductFlavor = ZCODE_PRODUCT_FLAVOR,
+  // [custom] no-auto-update 自定义构建不露出更新入口；帮助菜单与 Windows 标题栏菜单共用本判断。
+  suppressed = ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED,
 ): boolean {
-  return flavor === "production";
+  return flavor === "production" && !suppressed;
 }
 
 export function getUpdateMenuLabelId(state: UpdateStatePayload | null) {

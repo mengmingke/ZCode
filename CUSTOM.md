@@ -38,9 +38,16 @@
 
 - 官方文件里的改动压到最少，每一处都带标记注释，格式为 `[custom] <模块id>`，写在接缝行的上方或同一行末尾。
 - 接缝的典型形态是一个 import 加一句调用，逻辑留在自定义模块里。编译期常量这类无法独立成模块的少量声明和条件，可以直接作为接缝。
-- `git grep -n "\[custom\]"` 就是接缝清单；每条接缝登记到文末的接缝登记表。
+- 接缝清单用一条命令得到，文档自身不计入：
+
+  ```sh
+  git grep -n "\[custom\]" -- . ':!CUSTOM.md' ':!docs/custom'
+  ```
+
+- 每条接缝登记到文末的接缝登记表。
 - 接缝优先放在低频文件里。开源后 10 次同步中，`packages/shared/src/channels.ts`、`packages/services/src/node.ts`、`packages/ui/src/i18n/locales/zh-CN.ts` 被改了约 9 次，`packages/ui/src/hooks/useServices.tsx` 只有 2 次。
 - 同一个功能在同一进程里尽量只留一条接缝，功能内的多处注册由模块自己完成。
+- 改动上游近期引入、尚未纳入托管模块的文件（在 `scripts/architecture/upstream-snapshot.json` 的 `introduced` 名单里），会让它失去门禁对原样文件的豁免，报 `unmanaged-new-file`。处理方式是在 `architecture-policy.yaml` 的 `exceptions` 里登记一条豁免，`id` 行带标记；不要为此把整个目录纳入托管。
 - 文案不写进官方语言文件；自定义文案表在 `packages/ui/src/i18n/localeMessages.ts` 里各合并一行。
 
 ## 6. 编码纪律
@@ -94,7 +101,7 @@ git push mine custom-v<官方版本>+<序号>
 冲突的固定解法：
 
 - `pnpm-lock.yaml`：取上游版本，重跑 `pnpm install` 生成，不手改。
-- 接缝所在文件：取上游版本，对照合并前的 `git grep -n "\[custom\]"` 把接缝行贴回去，不把两边逻辑揉在一起。
+- 接缝所在文件：取上游版本，对照合并前的接缝清单把接缝行贴回去，不把两边逻辑揉在一起。
 - `architecture-policy.yaml`：保留双方追加的模块块。
 
 ## 9. 门禁与验证
@@ -110,12 +117,13 @@ pnpm docs:stale-phrases:check
 ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed
 pnpm test:engineering:affected --base origin/main
 node --import tsx --test custom/tests/     # 自定义功能的回归检查
-git grep -c "\[custom\]"                   # 各文件接缝数应与接缝登记表一致
+git grep -c "\[custom\]" -- . ':!CUSTOM.md' ':!docs/custom'   # 与接缝登记表逐文件核对
 ```
 
 - `ARCHITECTURE_BASE=origin/main` 不可省略：不指定时检查范围只有未推送的提交，指定后才是全部自定义增量。
 - 行为改动先写 spec（`docs/custom/<功能>.md`），写明产品规则、状态所有者、接口和验收场景，再实现。
 - 每个功能至少有一条可重复的运行时场景并实际执行；"合并没报冲突"不算验证，上游挪走注册逻辑时 git 能合并成功而功能已经失效。
+- `pnpm test:engineering:affected` 选中整个工程套件时会按仓库规则跳过执行。这时直接运行覆盖了所改闸门的官方测试文件，并在 spec 的验证记录里写明。
 - 推送时 `.husky/pre-push` 会自动执行 `pnpm verify:pre-push`；失败时查原因，不用 `--no-verify` 绕过。
 
 ## 10. 提交与版本标记
@@ -127,6 +135,7 @@ git grep -c "\[custom\]"                   # 各文件接缝数应与接缝登�
 ## 11. 构建与运行
 
 - 自定义安装包必须用正式身份构建，不要设置 `ZCODE_PREVIEW_IDENTITY`。正式身份与官方版共用应用名、app id 和全部数据（`~/.zcode` 下的配置、插件、工作区，以及 Electron 用户数据），代价是与官方版互斥安装、互相覆盖。这是明确要求，不要为了并排安装改用 Preview 身份。
+- 自定义构建不自动更新，也不执行强更，规则见 `docs/custom/no-auto-update.md`。构建时不要设置 `ZCODE_AUTO_UPDATE`；代码已保证即使设置了也不会启用更新器。
 - 打安装包：`ZCODE_ENV=production pnpm bundle:desktop -- --os win --arch x64`。加 `--dry-run` 只打印命令。默认目标是 mac/arm64，在 Windows 上必须显式指定。
 - 首次使用先初始化：`pnpm bootstrap`。Node 与 pnpm 版本以 `mise.toml` 为准。
 - 日常开发用 `pnpm dev:desktop`（生产后端）或 `pnpm dev:desktop:test`（测试后端）。开发态默认用独立的 "ZCode Dev" 数据目录。
@@ -138,3 +147,12 @@ git grep -c "\[custom\]"                   # 各文件接缝数应与接缝登�
 | 文件 | 接缝 | 用途 | 验证 |
 | --- | --- | --- | --- |
 | `AGENTS.md` | 文末"自定义分支"一节 | 让仓库内的会话自动读到本规范 | 打开 `AGENTS.md` 可见 |
+| `packages/shared/src/env.ts` | 声明一行、常量一段 | 定义 `ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED` | `custom/tests/no-auto-update.test.mjs` |
+| `packages/shared/src/index.ts` | 导出一行 | 从包入口暴露该常量 | 类型检查 |
+| `packages/desktop/tsup.config.ts` | `createSharedDefines()` 一行 | main、host、preload 注入 define | `custom/tests/no-auto-update.test.mjs` |
+| `packages/desktop/vite.config.ts` | define 一行 | renderer 注入 define | `custom/tests/no-auto-update.test.mjs` |
+| `packages/desktop/src/main/index.ts` | import 一行；`initAutoUpdater` 的 `enabled`；强更守卫两处 | 更新器永不启用；跳过强更 | 打包实测，见 spec 的 C2 |
+| `packages/desktop/src/main/desktopApplicationMenu.ts` | import 一行；两处条件 | 应用菜单不露出"检查更新" | 打包实测，见 spec 的 C3 |
+| `packages/desktop/src/main/desktopTray.ts` | import 一行；一处条件 | 托盘不露出"检查更新" | 打包实测，见 spec 的 C3 |
+| `packages/ui/src/lib/desktopUpdateMenu.ts` | import 一行；函数签名与返回值 | 帮助菜单、标题栏菜单不露出"检查更新" | `custom/tests/no-auto-update.test.mjs` |
+| `architecture-policy.yaml` | `exceptions` 末尾一条豁免 | `desktopUpdateMenu.ts` 是上游近期引入的未受管文件，改动后需要豁免 `unmanaged-new-file` | 以官方 main 为基线的架构检查 |
