@@ -17,11 +17,11 @@
 
 每个需求从上往下匹配，停在能做到的最高一层。
 
-| 层 | 做法 | 升级时 |
-| --- | --- | --- |
+| 层             | 做法                                                                                                                                                                                                                                 | 升级时           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- |
 | 1. 插件 / 扩展 | skill、斜杠命令、子 agent、hooks、MCP 工具用普通插件；会话内交互页用 UI Plugin；常驻代码、界面入口、侧栏视图、调用 App 能力用扩展进程（`docs/plugins/extension-host.md`）。源码放独立仓库，经本地 marketplace 或 `plugins.dirs` 安装 | 没有要合并的东西 |
-| 2. 托管模块 | 插件表达不了、必须改源码时，代码放进自定义托管模块，只新增文件 | 零冲突 |
-| 3. 接缝 | 模块接入官方代码所需的若干行，写在官方文件里 | 唯一会冲突的地方 |
+| 2. 托管模块    | 插件表达不了、必须改源码时，代码放进自定义托管模块，只新增文件                                                                                                                                                                       | 零冲突           |
+| 3. 接缝        | 模块接入官方代码所需的若干行，写在官方文件里                                                                                                                                                                                         | 唯一会冲突的地方 |
 
 第 1 层的边界：插件 UI 与扩展进程只在桌面本地工作区生效；扩展进程只能用能力表里的能力，插槽只收数据。超出这些边界，或要改变官方代码的既有行为，才进第 2 层。
 
@@ -34,6 +34,7 @@
 - 桌面 main/host 侧的模块照 `packages/desktop/src/app-control-navigation` 的先例：独立 tsconfig，并在相关 tsconfig 的 `references` 里加一行。
 - 模块只通过公开入口依赖官方代码，不深 import 官方内部路径。
 - 自定义功能的 spec 和文档放 `docs/custom/`；自定义的回归检查和工具放根目录 `custom/`。这两处只新增文件，不与官方路径冲突。
+- 构建期专用的脚本（`.mjs`）不进 TS 托管模块，放在它服务的包的 `scripts/` 下，与官方的 `desktop-product-identity.mjs` 并列。该目录被架构门禁的 `scripts/` 规则豁免，不需要登记模块。
 
 ## 5. 接缝规则
 
@@ -64,12 +65,12 @@
 
 ## 7. 远程与分支
 
-| 名称 | 指向 | 用途 |
-| --- | --- | --- |
-| `origin` | 官方仓 | 只拉不推：取官方新版本和 tag。仓库脚本把 `origin/` 下的分支当默认基线，不要改名 |
-| `mine` | 自定义 fork | 只推：备份、换机器、代码评审 |
-| `custom/main` | 跟踪 `mine/custom/main` | 长期集成分支：官方基线 + 全部自定义提交 |
-| `custom/<feature>` | 跟踪 `mine` 上的同名分支 | 功能分支，短命，尽快合回 `custom/main` |
+| 名称               | 指向                     | 用途                                                                            |
+| ------------------ | ------------------------ | ------------------------------------------------------------------------------- |
+| `origin`           | 官方仓                   | 只拉不推：取官方新版本和 tag。仓库脚本把 `origin/` 下的分支当默认基线，不要改名 |
+| `mine`             | 自定义 fork              | 只推：备份、换机器、代码评审                                                    |
+| `custom/main`      | 跟踪 `mine/custom/main`  | 长期集成分支：官方基线 + 全部自定义提交                                         |
+| `custom/<feature>` | 跟踪 `mine` 上的同名分支 | 功能分支，短命，尽快合回 `custom/main`                                          |
 
 仓库级配置（换机器或重新克隆后重设）：
 
@@ -139,29 +140,34 @@ git grep -c "\[custom\]" -- . ':!CUSTOM.md' ':!docs/custom'   # 与接缝登记�
 
 ## 11. 构建与运行
 
-- 自定义安装包必须用正式身份构建，不要设置 `ZCODE_PREVIEW_IDENTITY`。正式身份与官方版共用应用名、app id 和全部数据（`~/.zcode` 下的配置、插件、工作区，以及 Electron 用户数据），代价是与官方版互斥安装、互相覆盖。这是明确要求，不要为了并排安装改用 Preview 身份。
+- 自定义安装包必须用正式身份构建，不要设置 `ZCODE_PREVIEW_IDENTITY`。app id、运行时应用名和全部数据（`~/.zcode` 下的配置、插件、工作区，以及 Electron 用户数据目录）与官方版共用，同一时间只能运行其中一个。这是明确要求，不要为了并排安装改用 Preview 身份。
+- 自定义构建的显示名是「贼Code」，用来与官方版区分；安装目录和主程序文件名保持官方值。规则见 `docs/custom/product-name.md`。
 - 自定义构建不自动更新，也不执行强更，规则见 `docs/custom/no-auto-update.md`。构建时不要设置 `ZCODE_AUTO_UPDATE`；代码已保证即使设置了也不会启用更新器。
 - 打安装包：`ZCODE_ENV=production pnpm bundle:desktop -- --os win --arch x64`。加 `--dry-run` 只打印命令。默认目标是 mac/arm64，在 Windows 上必须显式指定。
 - 首次使用先初始化：`pnpm bootstrap`。Node 与 pnpm 版本以 `mise.toml` 为准。
+- 没装 mise 时，`pnpm install` 和 `pnpm bootstrap` 之前手动导出 `mise.toml` `[env]` 里的变量（至少 `ELECTRON_MIRROR`），否则 Electron 会从 GitHub 下载。
+- 在 Git Bash 里跑 `pnpm bootstrap` 会命中 MSYS 自带的 `tar`，它把 `G:/x.tgz` 当成"远程主机:文件"而失败。构建类命令先把 `C:\Windows\System32` 提到 PATH 最前，让 `tar` 解析到系统自带的 `tar.exe`。
 - 日常开发用 `pnpm dev:desktop`（生产后端）或 `pnpm dev:desktop:test`（测试后端）。开发态默认用独立的 "ZCode Dev" 数据目录。
 
 ## 12. 接缝登记表
 
 每新增一条接缝，在这里登记一行；同步官方版本后对照本表核对。
 
-| 文件 | 接缝 | 用途 | 验证 |
-| --- | --- | --- | --- |
-| `AGENTS.md` | 文末"自定义分支"一节 | 让仓库内的会话自动读到本规范 | 打开 `AGENTS.md` 可见 |
-| `packages/shared/src/env.ts` | 声明两行、常量两段 | 定义 `ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED` 与自定义构建开关 `ZCODE_CUSTOM_BUILD` | `custom/tests/no-auto-update.test.mjs`、`custom/tests/custom-build.test.mjs` |
-| `packages/shared/src/index.ts` | 导出两行 | 从包入口暴露两个常量 | 类型检查 |
-| `packages/desktop/tsup.config.ts` | `createSharedDefines()` 两行 | main、host、preload 注入 define | 同上两个测试文件 |
-| `packages/desktop/vite.config.ts` | define 两行 | renderer 注入 define | 同上两个测试文件 |
-| `packages/ui/src/settingsCodePreview.tsx` | import 两行；主题行之后一段 JSX | 外观设置里渲染"液态玻璃"开关 | `custom/tests/liquid-glass-theme.test.mjs`、静态预览 |
-| `packages/ui/src/styles.css` | `@import` 一行 | 引入液态玻璃样式 | 静态预览 |
-| `packages/desktop/src/renderer/src/main.tsx` | 首帧脚本一段 | 首帧挂上 `theme-liquid-glass`，并监听 `storage` 同步其他窗口 | `custom/tests/liquid-glass-theme.test.mjs` 核对键名与 class 名；多窗口待实测 |
-| `packages/ui/src/v4/SessionPane.tsx` | import 两行；`{composerNode}` 之后一段 JSX | 在输入框下方挂载模型状态栏 | `custom/tests/model-status-bar.test.mjs`、静态预览 |
-| `packages/desktop/src/main/index.ts` | import 一行；`initAutoUpdater` 的 `enabled`；强更守卫两处 | 更新器永不启用；跳过强更 | 打包实测，见 spec 的 C2 |
-| `packages/desktop/src/main/desktopApplicationMenu.ts` | import 一行；两处条件 | 应用菜单不露出"检查更新" | 打包实测，见 spec 的 C3 |
-| `packages/desktop/src/main/desktopTray.ts` | import 一行；一处条件 | 托盘不露出"检查更新" | 打包实测，见 spec 的 C3 |
-| `packages/ui/src/lib/desktopUpdateMenu.ts` | import 一行；函数签名与返回值 | 帮助菜单、标题栏菜单不露出"检查更新" | `custom/tests/no-auto-update.test.mjs` |
-| `architecture-policy.yaml` | `exceptions` 末尾一条豁免；`modules` 末尾两个模块块 | 豁免 `desktopUpdateMenu.ts` 的 `unmanaged-new-file`；登记 `liquid-glass-theme` 与 `model-status-bar` 两个托管模块 | 以官方 main 为基线的架构检查 |
+| 文件                                                  | 接缝                                                      | 用途                                                                                                              | 验证                                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `AGENTS.md`                                           | 文末"自定义分支"一节                                      | 让仓库内的会话自动读到本规范                                                                                      | 打开 `AGENTS.md` 可见                                                        |
+| `packages/shared/src/env.ts`                          | 声明两行、常量两段                                        | 定义 `ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED` 与自定义构建开关 `ZCODE_CUSTOM_BUILD`                                  | `custom/tests/no-auto-update.test.mjs`、`custom/tests/custom-build.test.mjs` |
+| `packages/shared/src/index.ts`                        | 导出两行                                                  | 从包入口暴露两个常量                                                                                              | 类型检查                                                                     |
+| `packages/desktop/tsup.config.ts`                     | `createSharedDefines()` 两行                              | main、host、preload 注入 define                                                                                   | `custom/tests/no-auto-update.test.mjs`、`custom/tests/custom-build.test.mjs` |
+| `packages/desktop/vite.config.ts`                     | define 两行；`plugins` 一项                               | renderer 注入 define；把主窗口标题换成自定义显示名                                                                | 同上两个测试文件、`custom/tests/product-name.test.mjs`                       |
+| `packages/desktop/electron-builder.config.js`         | import 一行；身份解析处一次调用；`win` 块一行             | 打包配置用自定义显示名，主程序文件名保持官方值                                                                    | `custom/tests/product-name.test.mjs`                                         |
+| `packages/desktop/scripts/bundle.mjs`                 | import 一行；身份解析处一次调用                           | 产物文件名、mac 应用名跟随显示名                                                                                  | 同上                                                                         |
+| `packages/ui/src/settingsCodePreview.tsx`             | import 两行；主题行之后一段 JSX                           | 外观设置里渲染"液态玻璃"开关                                                                                      | `custom/tests/liquid-glass-theme.test.mjs`、静态预览                         |
+| `packages/ui/src/styles.css`                          | `@import` 一行                                            | 引入液态玻璃样式                                                                                                  | 静态预览                                                                     |
+| `packages/desktop/src/renderer/src/main.tsx`          | 首帧脚本一段                                              | 首帧挂上 `theme-liquid-glass`，并监听 `storage` 同步其他窗口                                                      | `custom/tests/liquid-glass-theme.test.mjs` 核对键名与 class 名；多窗口待实测 |
+| `packages/ui/src/v4/SessionPane.tsx`                  | import 两行；`{composerNode}` 之后一段 JSX                | 在输入框下方挂载模型状态栏                                                                                        | `custom/tests/model-status-bar.test.mjs`、静态预览                           |
+| `packages/desktop/src/main/index.ts`                  | import 一行；`initAutoUpdater` 的 `enabled`；强更守卫两处 | 更新器永不启用；跳过强更                                                                                          | 打包实测，见 spec 的 C2                                                      |
+| `packages/desktop/src/main/desktopApplicationMenu.ts` | import 一行；两处条件                                     | 应用菜单不露出"检查更新"                                                                                          | 打包实测，见 spec 的 C3                                                      |
+| `packages/desktop/src/main/desktopTray.ts`            | import 一行；一处条件                                     | 托盘不露出"检查更新"                                                                                              | 打包实测，见 spec 的 C3                                                      |
+| `packages/ui/src/lib/desktopUpdateMenu.ts`            | import 一行；函数签名与返回值                             | 帮助菜单、标题栏菜单不露出"检查更新"                                                                              | `custom/tests/no-auto-update.test.mjs`                                       |
+| `architecture-policy.yaml`                            | `exceptions` 末尾一条豁免；`modules` 末尾两个模块块       | 豁免 `desktopUpdateMenu.ts` 的 `unmanaged-new-file`；登记 `liquid-glass-theme` 与 `model-status-bar` 两个托管模块 | 以官方 main 为基线的架构检查                                                 |

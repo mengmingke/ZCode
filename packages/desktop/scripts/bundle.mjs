@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectRuntimeModuleClosureEntries } from "./runtime-dependency-closure.mjs";
 import { resolveDesktopProductIdentity } from "./desktop-product-identity.mjs";
+import { applyCustomProductName } from "./custom-product-name.mjs"; // [custom] product-name
 import {
   findDesktopNativePackageViolations,
   parseAsarListWithPackState,
@@ -44,7 +45,8 @@ const DEFAULT_TARGET_OS = "mac";
 const DEFAULT_TARGET_ARCH = "arm64";
 const desktopDistDir = process.env.ZCODE_DESKTOP_DIST_DIR || "dist";
 const desktopDistRoot = resolve(desktopRoot, desktopDistDir);
-const desktopProductIdentity = resolveDesktopProductIdentity(process.env);
+// [custom] product-name
+const desktopProductIdentity = applyCustomProductName(resolveDesktopProductIdentity(process.env));
 
 const osAliasMap = new Map([
   ["mac", "mac"],

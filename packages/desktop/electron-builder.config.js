@@ -10,6 +10,11 @@ import { loadBuiltinProviderConfig } from "../../scripts/builtin-provider-config
 import { noticesFileName, stageElectronNotices } from "../../scripts/third-party-notices.mjs";
 import { resolveNativeSearchReleasePlan } from "../../scripts/native-search-tools-config.mjs";
 import { getBuildMetadata } from "./scripts/build-metadata.mjs";
+// [custom] product-name
+import {
+  applyCustomProductName,
+  CUSTOM_WINDOWS_EXECUTABLE_NAME,
+} from "./scripts/custom-product-name.mjs";
 import { collectRuntimeModuleClosureEntries } from "./scripts/runtime-dependency-closure.mjs";
 import {
   resolvePackagedNodePtyPrebuildPath,
@@ -58,10 +63,13 @@ const targetPlatform = getTargetPlatform();
 const shouldPackageWindowsBrowserImportHelper =
   targetPlatform.os === "win32" && process.env.ZCODE_ENABLE_WINDOWS_BROWSER_IMPORT === "1";
 const builtinProviderConfig = await loadBuiltinProviderConfig();
-const desktopProductIdentity = resolveDesktopProductIdentity({
-  ...process.env,
-  ZCODE_ENV: builtinProviderConfig.environment,
-});
+// [custom] product-name 自定义构建只替换显示名，app id 等身份字段不变。
+const desktopProductIdentity = applyCustomProductName(
+  resolveDesktopProductIdentity({
+    ...process.env,
+    ZCODE_ENV: builtinProviderConfig.environment,
+  }),
+);
 const nativeSearchReleasePlan = resolveNativeSearchReleasePlan({
   platform: targetPlatform.os,
   arch: targetPlatform.arch,
@@ -1016,6 +1024,8 @@ export default {
   },
   win: {
     target: ["nsis"],
+    // 不指定时，非 ASCII 的显示名会让安装目录和 exe 名回退成包名或中文名。
+    executableName: CUSTOM_WINDOWS_EXECUTABLE_NAME, // [custom] product-name
     artifactName: buildDesktopArtifactName("win"),
     verifyUpdateCodeSignature: true,
     signExts: [".node", ".dll"],
