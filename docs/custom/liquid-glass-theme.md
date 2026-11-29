@@ -51,12 +51,12 @@ class 与偏好始终一致；"是否显示"由 CSS 的 `.dark` 条件决定，�
 
 官方文件里的改动都带 `[custom] liquid-glass-theme` 标记（编译期常量的行标 `[custom] custom-build`），清单见 `CUSTOM.md` 第 12 节。
 
-| 文件 | 改动 | 用途 |
-| --- | --- | --- |
-| `packages/ui/src/settingsCodePreview.tsx` | import 两行；主题行之后一段 JSX | 渲染开关 |
-| `packages/ui/src/styles.css` | `@import` 一行 | 引入样式 |
-| `packages/desktop/src/renderer/src/main.tsx` | 首帧脚本一段 | 首帧加 class、监听 `storage` |
-| `packages/shared/src/env.ts`、`packages/shared/src/index.ts`、`packages/desktop/tsup.config.ts`、`packages/desktop/vite.config.ts` | 各一到两行 | 编译期常量 `ZCODE_CUSTOM_BUILD` |
+| 文件                                                                                                                               | 改动                            | 用途                            |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------- |
+| `packages/ui/src/settingsCodePreview.tsx`                                                                                          | import 两行；主题行之后一段 JSX | 渲染开关                        |
+| `packages/ui/src/styles.css`                                                                                                       | `@import` 一行                  | 引入样式                        |
+| `packages/desktop/src/renderer/src/main.tsx`                                                                                       | 首帧脚本一段                    | 首帧加 class、监听 `storage`    |
+| `packages/shared/src/env.ts`、`packages/shared/src/index.ts`、`packages/desktop/tsup.config.ts`、`packages/desktop/vite.config.ts` | 各一到两行                      | 编译期常量 `ZCODE_CUSTOM_BUILD` |
 
 `useTheme.ts` 与官方语言文件都不改。存储键和 class 名在 `main.tsx` 的内联脚本里各有一份字面量，因为内联脚本早于 bundle 执行、不能 import 常量；改名要同步两处（回归检查会核对）。
 
@@ -72,30 +72,30 @@ class 与偏好始终一致；"是否显示"由 CSS 的 `.dark` 条件决定，�
 
 ## 验收场景
 
-| 编号 | 场景 | 预期 | 状态 |
-| --- | --- | --- | --- |
-| L1 | 回归检查 `node --import tsx --test custom/tests/liquid-glass-theme.test.mjs` | 偏好读写、开关判定、样式作用域、对比度的检查通过 | 已通过，2026-11-29 |
-| L2 | 静态预览 `node custom/tools/preview-custom-ui.mjs` 后打开生成的页面 | 深色基底上可见极光背景、半透明面板与高光描边；文字可读；关闭玻璃后与 Zai Dark 无差异 | 已执行，2026-11-29 |
-| L3 | 打开设置 → 外观 | 主题选择下方有"液态玻璃"开关 | 待实测，需要完整打包 |
-| L4 | 打开开关 | 立即切到深色并出现玻璃效果；重启后首帧即生效 | 待实测 |
-| L5 | 开关打开时把主题切到浅色，再切回深色 | 浅色下无玻璃效果、开关为关；切回深色后恢复 | 待实测 |
-| L6 | 两个窗口，在其中一个切换开关 | 另一个窗口同步变化 | 待实测 |
+| 编号 | 场景                                                                         | 预期                                                                                 | 状态                 |
+| ---- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------- |
+| L1   | 回归检查 `node --import tsx --test custom/tests/liquid-glass-theme.test.mjs` | 偏好读写、开关判定、样式作用域、对比度的检查通过                                     | 已通过，2026-11-29   |
+| L2   | 静态预览 `node custom/tools/preview-custom-ui.mjs` 后打开生成的页面          | 深色基底上可见极光背景、半透明面板与高光描边；文字可读；关闭玻璃后与 Zai Dark 无差异 | 已执行，2026-11-29   |
+| L3   | 打开设置 → 外观                                                              | 主题选择下方有"液态玻璃"开关                                                         | 待实测，需要完整打包 |
+| L4   | 打开开关                                                                     | 立即切到深色并出现玻璃效果；重启后首帧即生效                                         | 待实测               |
+| L5   | 开关打开时把主题切到浅色，再切回深色                                         | 浅色下无玻璃效果、开关为关；切回深色后恢复                                           | 待实测               |
+| L6   | 两个窗口，在其中一个切换开关                                                 | 另一个窗口同步变化                                                                   | 待实测               |
 
 ## 验证记录
 
 2026-11-29，分支 `custom/liquid-glass-status-bar`。环境：Windows，Node 26.13.1（仓库锁定 24.14.0），pnpm 10.33.2。依赖是 `pnpm install --ignore-scripts` 的最小安装，没有 Electron，所以没有打包实测；观感用静态预览核对。
 
-| 检查 | 结果 |
-| --- | --- |
-| L1 回归检查 | `liquid-glass-theme.test.mjs` 7 项、`custom-build.test.mjs` 4 项，全部通过 |
-| L2 静态预览 | `preview-custom-ui.mjs` 用 `@tailwindcss/vite` 编译官方 `styles.css`（575 KB），液态玻璃规则与状态栏的容器查询都在产物里。Chromium 截图核对四页：`liquid-glass`（极光、半透明对话区与卡片、毛玻璃浮层）、`zai-dark` 与 `zai-light`（对照，无玻璃差异）、`settings-liquid-glass`（开关行在主题行下方） |
-| 对比度 | 测试按样式表里的数值复算：三处光晕的中心、两种底色、有无卡片，`foreground-subtle` 最低 4.58:1 |
-| `pnpm typecheck` | 通过，0 个错误 |
-| `pnpm lint` | 0 个错误。537 条告警为仓库原有；新增文件与改动行 0 条 |
-| React Hooks 专项扫描 `packages/ui/src/custom` | 0 条 |
-| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed` | 通过，0 违规 |
-| 官方测试 `desktopProductIdentity`、`tsupChunkIsolation`、`viteRendererConfig` | 42 通过，1 跳过（官方在 Windows 上本来就跳过的那条） |
-| 格式 | 新增文件 `oxfmt --check` 通过；改动的官方文件在换行符归一为 LF 后格式化无差异 |
+| 检查                                                                          | 结果                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1 回归检查                                                                   | `liquid-glass-theme.test.mjs` 7 项、`custom-build.test.mjs` 4 项，全部通过                                                                                                                                                                                                                            |
+| L2 静态预览                                                                   | `preview-custom-ui.mjs` 用 `@tailwindcss/vite` 编译官方 `styles.css`（575 KB），液态玻璃规则与状态栏的容器查询都在产物里。Chromium 截图核对四页：`liquid-glass`（极光、半透明对话区与卡片、毛玻璃浮层）、`zai-dark` 与 `zai-light`（对照，无玻璃差异）、`settings-liquid-glass`（开关行在主题行下方） |
+| 对比度                                                                        | 测试按样式表里的数值复算：三处光晕的中心、两种底色、有无卡片，`foreground-subtle` 最低 4.58:1                                                                                                                                                                                                         |
+| `pnpm typecheck`                                                              | 通过，0 个错误                                                                                                                                                                                                                                                                                        |
+| `pnpm lint`                                                                   | 0 个错误。537 条告警为仓库原有；新增文件与改动行 0 条                                                                                                                                                                                                                                                 |
+| React Hooks 专项扫描 `packages/ui/src/custom`                                 | 0 条                                                                                                                                                                                                                                                                                                  |
+| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed`          | 通过，0 违规                                                                                                                                                                                                                                                                                          |
+| 官方测试 `desktopProductIdentity`、`tsupChunkIsolation`、`viteRendererConfig` | 42 通过，1 跳过（官方在 Windows 上本来就跳过的那条）                                                                                                                                                                                                                                                  |
+| 格式                                                                          | 新增文件 `oxfmt --check` 通过；改动的官方文件在换行符归一为 LF 后格式化无差异                                                                                                                                                                                                                         |
 
 预览页是仿照官方组件类名手写的骨架，不是真实的桌面界面；侧栏、对话区、输入卡片的真实间距与层级要以打包实测为准。
 

@@ -13,15 +13,15 @@
 
 ## 数据依据
 
-| 指标 | 来源 | 位置 | 精确度 |
-| --- | --- | --- | --- |
-| 累计输入、缓存命中、累计输出 | `snapshot.usage.cumulative` | `packages/shared/src/zcode-protocol-v4/snapshot.ts` | 精确。冷恢复的会话从 0 起累加 |
-| 平均命中率 | `snapshot.usage.contextWindow.cache.hitRate` | `packages/shared/src/zcode-task-types-core.ts` | 精确。缺失时用 命中 ÷ 输入 |
-| 本轮输出 | `turnHeader.outputTokens` | `packages/shared/src/zcode-protocol-v4/rows.ts` | 精确；生成中未到达时用估算 |
-| 本轮状态 | `turnHeader.state`、`snapshot.control.canStop` | 同上 | 精确 |
-| 轮数 | 已加载行窗口里的 `turnHeader` 数量 | 同上 | 长会话只加载了尾窗时是下界 |
-| 请求级首内容时间、生成时长 | `ModelRequestMetricsFact` | `packages/shared/src/zcode-protocol-v4/telemetry.ts` | 精确，请求完成后到达；旧 CLI 不发 |
-| 生成中的实时速率、首 token | 渲染层观测流式文本增量 | 本模块 | 估算 |
+| 指标                         | 来源                                           | 位置                                                 | 精确度                            |
+| ---------------------------- | ---------------------------------------------- | ---------------------------------------------------- | --------------------------------- |
+| 累计输入、缓存命中、累计输出 | `snapshot.usage.cumulative`                    | `packages/shared/src/zcode-protocol-v4/snapshot.ts`  | 精确。冷恢复的会话从 0 起累加     |
+| 平均命中率                   | `snapshot.usage.contextWindow.cache.hitRate`   | `packages/shared/src/zcode-task-types-core.ts`       | 精确。缺失时用 命中 ÷ 输入        |
+| 本轮输出                     | `turnHeader.outputTokens`                      | `packages/shared/src/zcode-protocol-v4/rows.ts`      | 精确；生成中未到达时用估算        |
+| 本轮状态                     | `turnHeader.state`、`snapshot.control.canStop` | 同上                                                 | 精确                              |
+| 轮数                         | 已加载行窗口里的 `turnHeader` 数量             | 同上                                                 | 长会话只加载了尾窗时是下界        |
+| 请求级首内容时间、生成时长   | `ModelRequestMetricsFact`                      | `packages/shared/src/zcode-protocol-v4/telemetry.ts` | 精确，请求完成后到达；旧 CLI 不发 |
+| 生成中的实时速率、首 token   | 渲染层观测流式文本增量                         | 本模块                                               | 估算                              |
 
 - 挂载点：`packages/ui/src/v4/SessionPane.tsx` 的 `conversationBottomDockContent`，`{composerNode}` 之后。作用域内已有 `lease`、`effectiveSessionId`、`isFloatingPresentation` 与工作区三个 prop。
 - 订阅入口：`store.subscribe` + `store.getState()`（与同文件里检测轮次完成边沿的用法相同）；`zcodeAgentService.onDynamicModelRequestMetrics?.(target)`（与扩展进程 `generationPump` 相同）。
@@ -69,8 +69,8 @@ CLI ──帧──▶ ConversationProjectionStore ──subscribe──▶ trac
 
 官方文件里的改动都带 `[custom] model-status-bar` 标记，清单见 `CUSTOM.md` 第 12 节。
 
-| 文件 | 改动 | 用途 |
-| --- | --- | --- |
+| 文件                                 | 改动                                       | 用途       |
+| ------------------------------------ | ------------------------------------------ | ---------- |
 | `packages/ui/src/v4/SessionPane.tsx` | import 两行；`{composerNode}` 之后一段 JSX | 挂载状态栏 |
 
 ## 不在范围内
@@ -83,29 +83,29 @@ CLI ──帧──▶ ConversationProjectionStore ──subscribe──▶ trac
 
 ## 验收场景
 
-| 编号 | 场景 | 预期 | 状态 |
-| --- | --- | --- | --- |
-| M1 | 回归检查 `node --import tsx --test custom/tests/model-status-bar.test.mjs` | 估算、格式化、跟踪器、派生模型的检查通过 | 已通过，2026-11-29 |
-| M2 | 视图渲染检查 | 同一份模型在 SSR 下输出预期分段；缺事实时不出现占位与悬空分隔符 | 已通过，2026-11-29 |
-| M3 | 静态预览 `node custom/tools/preview-custom-ui.mjs` 后打开生成的页面 | 胶囊在深色、浅色、液态玻璃下可读；窄宽度下按优先级收缩 | 已执行，2026-11-29 |
-| M4 | 打包后发一条消息 | 生成中出现状态点与 tok/s；结束后出现首 token 与 out | 待实测，需要完整打包 |
-| M5 | 多轮会话 | 轮数、输入、命中、累出随轮次增长；tok/s 在工具执行期间保持 | 待实测 |
-| M6 | 切换会话 | 状态栏只显示当前会话的数据 | 待实测 |
+| 编号 | 场景                                                                       | 预期                                                            | 状态                 |
+| ---- | -------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------- |
+| M1   | 回归检查 `node --import tsx --test custom/tests/model-status-bar.test.mjs` | 估算、格式化、跟踪器、派生模型的检查通过                        | 已通过，2026-11-29   |
+| M2   | 视图渲染检查                                                               | 同一份模型在 SSR 下输出预期分段；缺事实时不出现占位与悬空分隔符 | 已通过，2026-11-29   |
+| M3   | 静态预览 `node custom/tools/preview-custom-ui.mjs` 后打开生成的页面        | 胶囊在深色、浅色、液态玻璃下可读；窄宽度下按优先级收缩          | 已执行，2026-11-29   |
+| M4   | 打包后发一条消息                                                           | 生成中出现状态点与 tok/s；结束后出现首 token 与 out             | 待实测，需要完整打包 |
+| M5   | 多轮会话                                                                   | 轮数、输入、命中、累出随轮次增长；tok/s 在工具执行期间保持      | 待实测               |
+| M6   | 切换会话                                                                   | 状态栏只显示当前会话的数据                                      | 待实测               |
 
 ## 验证记录
 
 2026-11-29，分支 `custom/liquid-glass-status-bar`。环境：Windows，Node 26.13.1（仓库锁定 24.14.0），pnpm 10.33.2。依赖是 `pnpm install --ignore-scripts` 的最小安装，没有 Electron，所以没有打包实测。
 
-| 检查 | 结果 |
-| --- | --- |
-| M1 回归检查 | 14 项通过：估算与格式化、从空行开始观测的一轮、中途接手、静默期保持、回放基线、同一轮重跑、换轮、缺首内容时间、会话累计、视图 3 项、接缝在位 |
-| M3 静态预览 | `preview-custom-ui.mjs` 把真实组件用 SSR 渲染进仿照官方类名的页面，`@tailwindcss/vite` 编译官方 `styles.css`。Chromium 截图核对：720px 完整显示；420px 收起 out、首 token、累出；320px 只剩第几轮与输入；240px 只剩第几轮；各档都没有悬空的分隔符。深色、浅色、液态玻璃三种底色下均可读 |
-| `pnpm typecheck` | 通过，0 个错误 |
-| `pnpm lint` | 0 个错误。537 条告警为仓库原有；新增文件与改动行 0 条 |
-| React Hooks 专项扫描 `packages/ui/src/custom` | 0 条 |
-| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed` | 通过，0 违规 |
-| `pnpm test:architecture` | 60 通过，1 跳过 |
-| 格式 | 新增文件 `oxfmt --check` 通过；`SessionPane.tsx` 在换行符归一为 LF 后格式化无差异 |
+| 检查                                                                 | 结果                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1 回归检查                                                          | 14 项通过：估算与格式化、从空行开始观测的一轮、中途接手、静默期保持、回放基线、同一轮重跑、换轮、缺首内容时间、会话累计、视图 3 项、接缝在位                                                                                                                                            |
+| M3 静态预览                                                          | `preview-custom-ui.mjs` 把真实组件用 SSR 渲染进仿照官方类名的页面，`@tailwindcss/vite` 编译官方 `styles.css`。Chromium 截图核对：720px 完整显示；420px 收起 out、首 token、累出；320px 只剩第几轮与输入；240px 只剩第几轮；各档都没有悬空的分隔符。深色、浅色、液态玻璃三种底色下均可读 |
+| `pnpm typecheck`                                                     | 通过，0 个错误                                                                                                                                                                                                                                                                          |
+| `pnpm lint`                                                          | 0 个错误。537 条告警为仓库原有；新增文件与改动行 0 条                                                                                                                                                                                                                                   |
+| React Hooks 专项扫描 `packages/ui/src/custom`                        | 0 条                                                                                                                                                                                                                                                                                    |
+| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed` | 通过，0 违规                                                                                                                                                                                                                                                                            |
+| `pnpm test:architecture`                                             | 60 通过，1 跳过                                                                                                                                                                                                                                                                         |
+| 格式                                                                 | 新增文件 `oxfmt --check` 通过；`SessionPane.tsx` 在换行符归一为 LF 后格式化无差异                                                                                                                                                                                                       |
 
 验证的是纯逻辑、渲染结果和样式，没有验证真实会话里的事件时序：`onDynamicModelRequestMetrics` 在渲染层的实际到达、冷恢复会话的累计值从 0 起、`turnHeader` 与请求指标的先后顺序，都只来自源码阅读。
 

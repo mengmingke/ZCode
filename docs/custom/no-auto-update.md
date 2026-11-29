@@ -12,13 +12,13 @@
 
 ## 根因证据
 
-| 入口 | 位置 | 原判据 |
-| --- | --- | --- |
-| 更新器启动 | `packages/desktop/src/main/index.ts`，`initAutoUpdater` 的 `enabled` | `ZCODE_PRODUCT_FLAVOR === "production" && ZCODE_AUTO_UPDATE_ENABLED` |
-| 强更守卫 | `packages/desktop/src/main/index.ts`，`maybeBlockStartupForForceUpdate` | `ZCODE_PRODUCT_FLAVOR === "production" && app.isPackaged` |
-| 应用菜单（macOS 应用菜单、Windows/Linux 帮助菜单） | `packages/desktop/src/main/desktopApplicationMenu.ts` | `ZCODE_PRODUCT_FLAVOR === "production"` |
-| 托盘菜单 | `packages/desktop/src/main/desktopTray.ts` | `ZCODE_PRODUCT_FLAVOR === "production"` |
-| 帮助菜单、Windows 标题栏菜单 | `packages/ui/src/lib/desktopUpdateMenu.ts`，`shouldShowDesktopUpdateEntry` | `flavor === "production"` |
+| 入口                                               | 位置                                                                       | 原判据                                                               |
+| -------------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| 更新器启动                                         | `packages/desktop/src/main/index.ts`，`initAutoUpdater` 的 `enabled`       | `ZCODE_PRODUCT_FLAVOR === "production" && ZCODE_AUTO_UPDATE_ENABLED` |
+| 强更守卫                                           | `packages/desktop/src/main/index.ts`，`maybeBlockStartupForForceUpdate`    | `ZCODE_PRODUCT_FLAVOR === "production" && app.isPackaged`            |
+| 应用菜单（macOS 应用菜单、Windows/Linux 帮助菜单） | `packages/desktop/src/main/desktopApplicationMenu.ts`                      | `ZCODE_PRODUCT_FLAVOR === "production"`                              |
+| 托盘菜单                                           | `packages/desktop/src/main/desktopTray.ts`                                 | `ZCODE_PRODUCT_FLAVOR === "production"`                              |
+| 帮助菜单、Windows 标题栏菜单                       | `packages/ui/src/lib/desktopUpdateMenu.ts`，`shouldShowDesktopUpdateEntry` | `flavor === "production"`                                            |
 
 ## 产品规则
 
@@ -69,29 +69,29 @@
 
 ## 验收场景
 
-| 编号 | 场景 | 预期 | 状态 |
-| --- | --- | --- | --- |
-| C1 | 回归检查 | `node --import tsx --test custom/tests/no-auto-update.test.mjs` 通过 | 已通过，2026-11-29 |
-| C2 | 自定义安装包启动 | 日志出现 `[auto-update] disabled for this desktop product flavor` 和 `[force-update] 自定义构建跳过远端强制升级检查`；没有对 `releases/electron/manifest` 的请求 | 待实测，需要完整打包 |
-| C3 | 菜单与托盘 | 应用菜单、托盘菜单、帮助菜单、Windows 标题栏菜单都没有"检查更新" | 待实测 |
-| C4 | 官方发布更高版本后 | 自定义版没有更新提示，也没有强制升级窗 | 待实测 |
-| C5 | 数据共用 | 自定义版与官方版先后安装，任务、设置、插件、工作区一致 | 待实测 |
+| 编号 | 场景               | 预期                                                                                                                                                             | 状态                 |
+| ---- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| C1   | 回归检查           | `node --import tsx --test custom/tests/no-auto-update.test.mjs` 通过                                                                                             | 已通过，2026-11-29   |
+| C2   | 自定义安装包启动   | 日志出现 `[auto-update] disabled for this desktop product flavor` 和 `[force-update] 自定义构建跳过远端强制升级检查`；没有对 `releases/electron/manifest` 的请求 | 待实测，需要完整打包 |
+| C3   | 菜单与托盘         | 应用菜单、托盘菜单、帮助菜单、Windows 标题栏菜单都没有"检查更新"                                                                                                 | 待实测               |
+| C4   | 官方发布更高版本后 | 自定义版没有更新提示，也没有强制升级窗                                                                                                                           | 待实测               |
+| C5   | 数据共用           | 自定义版与官方版先后安装，任务、设置、插件、工作区一致                                                                                                           | 待实测               |
 
 ## 验证记录
 
 2026-11-29，分支 `custom/no-auto-update`。环境：Windows，Node 26.13.1（仓库锁定 24.14.0），pnpm 10.33.2。依赖是用 `pnpm install --ignore-scripts` 做的最小安装，没有做完整初始化，所以没有打包实测。
 
-| 检查 | 结果 |
-| --- | --- |
-| C1 回归检查 | 4 项通过 |
-| `pnpm typecheck` | 通过，0 个错误 |
-| `pnpm lint` | 0 个错误。537 条告警为仓库原有；改动的文件里有 3 条，位于 `packages/desktop/src/main/index.ts` 第 81–83 行未改动的 import |
-| `pnpm docs:stale-phrases:check` | 通过 |
-| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed` | 通过，0 违规。登记豁免前报 1 条 `unmanaged-new-file` |
-| `pnpm test:architecture` | 60 通过，1 跳过 |
-| 官方测试 `desktopProductIdentity`、`tsupChunkIsolation`、`viteRendererConfig` | 42 通过，1 跳过。跳过的是官方在 Windows 上本来就跳过的那条 |
-| `node --test scripts/test/build-time-config.test.mjs` | 5 项通过 |
-| `pnpm test:engineering:affected --base origin/main` | 选中整个工程套件（182 个规格），按仓库规则跳过执行；完整套件没有运行 |
-| 格式 | 改动行与 `oxfmt` 的输出一致（换行符归一为 LF 后比对） |
+| 检查                                                                          | 结果                                                                                                                      |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| C1 回归检查                                                                   | 4 项通过                                                                                                                  |
+| `pnpm typecheck`                                                              | 通过，0 个错误                                                                                                            |
+| `pnpm lint`                                                                   | 0 个错误。537 条告警为仓库原有；改动的文件里有 3 条，位于 `packages/desktop/src/main/index.ts` 第 81–83 行未改动的 import |
+| `pnpm docs:stale-phrases:check`                                               | 通过                                                                                                                      |
+| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed`          | 通过，0 违规。登记豁免前报 1 条 `unmanaged-new-file`                                                                      |
+| `pnpm test:architecture`                                                      | 60 通过，1 跳过                                                                                                           |
+| 官方测试 `desktopProductIdentity`、`tsupChunkIsolation`、`viteRendererConfig` | 42 通过，1 跳过。跳过的是官方在 Windows 上本来就跳过的那条                                                                |
+| `node --test scripts/test/build-time-config.test.mjs`                         | 5 项通过                                                                                                                  |
+| `pnpm test:engineering:affected --base origin/main`                           | 选中整个工程套件（182 个规格），按仓库规则跳过执行；完整套件没有运行                                                      |
+| 格式                                                                          | 改动行与 `oxfmt` 的输出一致（换行符归一为 LF 后比对）                                                                     |
 
 未执行：C2–C5 需要完整打包并安装后实测。
