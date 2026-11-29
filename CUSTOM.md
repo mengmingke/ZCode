@@ -28,7 +28,8 @@
 ## 4. 代码落位
 
 - 每个功能一个托管模块，放在它要集成的那个包的源码树里：`packages/<包>/src/custom/<模块>/`。
-- 用仓库命令登记：`pnpm architecture:adopt <模块id> --root <目录> --layer <domain|app|adapters|ui>`。它会生成约定的 `module.ts`、`contract.ts`、`contract.example.ts`、`CONTRACT.md`。
+- 用仓库命令登记：`pnpm architecture:adopt <模块id> --root <目录> --layer <domain|app|adapters|ui>`。它会生成约定的 `module.ts`、`contract.ts`、`contract.example.ts`、`CONTRACT.md`，并从模块的实际 import 反推 `requires`。先把源码写好再登记，生成的 `requires` 才准确；`index.ts` 要自己写。
+- `architecture:adopt` 会用 YAML 库把整个 `architecture-policy.yaml` 重写一遍（流式写法全变，约 500 行差异）。登记后先 `git diff architecture-policy.yaml` 核对，用 `git checkout` 还原文件，再按文件原有的写法把新增的模块块手工追加到 `modules` 末尾，块前一行注释带标记。`module.ts` 里的 `requires` 要与它一致。
 - 不新建 `packages/*` 包。包内目录会被 workspace、tsconfig、lint、构建自动覆盖，不需要改根 `package.json`。
 - 桌面 main/host 侧的模块照 `packages/desktop/src/app-control-navigation` 的先例：独立 tsconfig，并在相关 tsconfig 的 `references` 里加一行。
 - 模块只通过公开入口依赖官方代码，不深 import 官方内部路径。
@@ -48,7 +49,7 @@
 - 接缝优先放在低频文件里。开源后 10 次同步中，`packages/shared/src/channels.ts`、`packages/services/src/node.ts`、`packages/ui/src/i18n/locales/zh-CN.ts` 被改了约 9 次，`packages/ui/src/hooks/useServices.tsx` 只有 2 次。
 - 同一个功能在同一进程里尽量只留一条接缝，功能内的多处注册由模块自己完成。
 - 改动上游近期引入、尚未纳入托管模块的文件（在 `scripts/architecture/upstream-snapshot.json` 的 `introduced` 名单里），会让它失去门禁对原样文件的豁免，报 `unmanaged-new-file`。处理方式是在 `architecture-policy.yaml` 的 `exceptions` 里登记一条豁免，`id` 行带标记；不要为此把整个目录纳入托管。
-- 文案不写进官方语言文件；自定义文案表在 `packages/ui/src/i18n/localeMessages.ts` 里各合并一行。
+- 文案不写进官方语言文件，也不合并进 `localeMessages.ts`。自定义文案表放模块内，用 `useZCodeIntl().locale` 取当前语言，缺省回退英文。
 
 ## 6. 编码纪律
 
@@ -56,7 +57,8 @@
 - 不顺手重构、不改名、不移动官方符号。
 - 不新增依赖。
 - 不改 `architecture-policy.yaml` 的既有条目，不碰 `.architecture-baseline.json` 和 `scripts/architecture/upstream-snapshot.json`。
-- 不改官方测试的断言来迁就自定义行为。自定义行为用编译期常量等方式做成"默认关闭"，让官方测试在未开启时保持原样；自定义功能的检查放 `custom/tests/`。
+- 不改官方测试的断言来迁就自定义行为。自定义行为做成"默认关闭"，让官方测试在未开启时保持原样；自定义功能的检查放 `custom/tests/`。
+- 自定义功能在官方代码里的入口统一用编译期常量 `ZCODE_CUSTOM_BUILD`（`packages/shared/src/env.ts`）做开关，调用处写成 `ZCODE_CUSTOM_BUILD && <组件 />`。桌面构建注入 `true`；单测、web、CLI 等未注入的环境得到 `false`，入口被整段摇掉。
 - 不新增 App 业务单测（仓库已退役）。
 - 自定义的 spec 和文档放 `docs/custom/`，不写进官方文档。
 
@@ -116,11 +118,14 @@ pnpm lint
 pnpm docs:stale-phrases:check
 ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed
 pnpm test:engineering:affected --base origin/main
-node --import tsx --test custom/tests/     # 自定义功能的回归检查
+TSX_TSCONFIG_PATH=packages/ui/tsconfig.json node --import tsx --test custom/tests/   # 自定义功能的回归检查
+node custom/tools/preview-custom-ui.mjs   # 自定义界面的静态预览，生成页面后用浏览器打开
 git grep -c "\[custom\]" -- . ':!CUSTOM.md' ':!docs/custom'   # 与接缝登记表逐文件核对
 ```
 
 - `ARCHITECTURE_BASE=origin/main` 不可省略：不指定时检查范围只有未推送的提交，指定后才是全部自定义增量。
+- `TSX_TSCONFIG_PATH` 不可省略：状态栏的视图是 TSX，回归检查用 SSR 直接渲染它；tsx 要读 `packages/ui/tsconfig.json` 才会用自动 JSX 运行时。
+- 静态预览用仓库真实的 Tailwind 构建管线编译 `packages/ui/src/styles.css`，配一份仿照官方组件类名的页面，并把状态栏组件渲染成真实标记。它核对的是样式与渲染结果，代替不了打包实测；产物在 `node_modules/.cache/zcode-custom-preview/`，不入库。
 - 行为改动先写 spec（`docs/custom/<功能>.md`），写明产品规则、状态所有者、接口和验收场景，再实现。
 - 每个功能至少有一条可重复的运行时场景并实际执行；"合并没报冲突"不算验证，上游挪走注册逻辑时 git 能合并成功而功能已经失效。
 - `pnpm test:engineering:affected` 选中整个工程套件时会按仓库规则跳过执行。这时直接运行覆盖了所改闸门的官方测试文件，并在 spec 的验证记录里写明。
@@ -147,12 +152,16 @@ git grep -c "\[custom\]" -- . ':!CUSTOM.md' ':!docs/custom'   # 与接缝登记�
 | 文件 | 接缝 | 用途 | 验证 |
 | --- | --- | --- | --- |
 | `AGENTS.md` | 文末"自定义分支"一节 | 让仓库内的会话自动读到本规范 | 打开 `AGENTS.md` 可见 |
-| `packages/shared/src/env.ts` | 声明一行、常量一段 | 定义 `ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED` | `custom/tests/no-auto-update.test.mjs` |
-| `packages/shared/src/index.ts` | 导出一行 | 从包入口暴露该常量 | 类型检查 |
-| `packages/desktop/tsup.config.ts` | `createSharedDefines()` 一行 | main、host、preload 注入 define | `custom/tests/no-auto-update.test.mjs` |
-| `packages/desktop/vite.config.ts` | define 一行 | renderer 注入 define | `custom/tests/no-auto-update.test.mjs` |
+| `packages/shared/src/env.ts` | 声明两行、常量两段 | 定义 `ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED` 与自定义构建开关 `ZCODE_CUSTOM_BUILD` | `custom/tests/no-auto-update.test.mjs`、`custom/tests/custom-build.test.mjs` |
+| `packages/shared/src/index.ts` | 导出两行 | 从包入口暴露两个常量 | 类型检查 |
+| `packages/desktop/tsup.config.ts` | `createSharedDefines()` 两行 | main、host、preload 注入 define | 同上两个测试文件 |
+| `packages/desktop/vite.config.ts` | define 两行 | renderer 注入 define | 同上两个测试文件 |
+| `packages/ui/src/settingsCodePreview.tsx` | import 两行；主题行之后一段 JSX | 外观设置里渲染"液态玻璃"开关 | `custom/tests/liquid-glass-theme.test.mjs`、静态预览 |
+| `packages/ui/src/styles.css` | `@import` 一行 | 引入液态玻璃样式 | 静态预览 |
+| `packages/desktop/src/renderer/src/main.tsx` | 首帧脚本一段 | 首帧挂上 `theme-liquid-glass`，并监听 `storage` 同步其他窗口 | `custom/tests/liquid-glass-theme.test.mjs` 核对键名与 class 名；多窗口待实测 |
+| `packages/ui/src/v4/SessionPane.tsx` | import 两行；`{composerNode}` 之后一段 JSX | 在输入框下方挂载模型状态栏 | `custom/tests/model-status-bar.test.mjs`、静态预览 |
 | `packages/desktop/src/main/index.ts` | import 一行；`initAutoUpdater` 的 `enabled`；强更守卫两处 | 更新器永不启用；跳过强更 | 打包实测，见 spec 的 C2 |
 | `packages/desktop/src/main/desktopApplicationMenu.ts` | import 一行；两处条件 | 应用菜单不露出"检查更新" | 打包实测，见 spec 的 C3 |
 | `packages/desktop/src/main/desktopTray.ts` | import 一行；一处条件 | 托盘不露出"检查更新" | 打包实测，见 spec 的 C3 |
 | `packages/ui/src/lib/desktopUpdateMenu.ts` | import 一行；函数签名与返回值 | 帮助菜单、标题栏菜单不露出"检查更新" | `custom/tests/no-auto-update.test.mjs` |
-| `architecture-policy.yaml` | `exceptions` 末尾一条豁免 | `desktopUpdateMenu.ts` 是上游近期引入的未受管文件，改动后需要豁免 `unmanaged-new-file` | 以官方 main 为基线的架构检查 |
+| `architecture-policy.yaml` | `exceptions` 末尾一条豁免；`modules` 末尾两个模块块 | 豁免 `desktopUpdateMenu.ts` 的 `unmanaged-new-file`；登记 `liquid-glass-theme` 与 `model-status-bar` 两个托管模块 | 以官方 main 为基线的架构检查 |
