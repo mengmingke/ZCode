@@ -2039,6 +2039,17 @@ modules:
       - packages/ui/src/custom/liquid-glass-theme/contract.ts
     layers:
       ui: .
+  # model-status-bar：自定义分支托管模块 [custom] model-status-bar
+  - id: model-status-bar
+    roots:
+      - packages/ui/src/custom/model-status-bar
+    managed: true
+    requires: [shared, ui]
+    publicEntrypoints:
+      - packages/ui/src/custom/model-status-bar/index.ts
+      - packages/ui/src/custom/model-status-bar/contract.ts
+    layers:
+      ui: .
 
 global:
   # 临时时间戳（2026-09-10）：unmanaged-new-file 只约束此日期之后首次入库的文件。

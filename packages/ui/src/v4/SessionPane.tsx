@@ -78,6 +78,8 @@ import {
   sanitizeConversationShareWarnings,
 } from "@/lib/conversationShareError.js";
 import { localizeConversationShareUrl } from "@zcode/shared";
+import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] model-status-bar
+import { ModelStatusBar } from "@/custom/model-status-bar/index.js"; // [custom] model-status-bar
 import { resolveConversationSharePublishTtlMs } from "@/conversation-share-interaction/ConversationShareExpiryPicker.js";
 import type {
   ConversationShareAllowedArtifact,
@@ -6621,6 +6623,15 @@ export function SessionPane({
           独立展示时抵消队列衔接输入框的负边距，不改变原命令或数据归属。 */}
       {blockingInteractionId && queueNode ? <div className="pb-7">{queueNode}</div> : null}
       {composerNode}
+      {ZCODE_CUSTOM_BUILD && !isFloatingPresentation ? ( // [custom] model-status-bar
+        <ModelStatusBar
+          sessionId={effectiveSessionId}
+          store={lease?.store}
+          workspacePath={workspacePath}
+          workspaceIdentity={workspaceIdentity}
+          remoteSessionId={remoteSessionId}
+        />
+      ) : null}
       {composerEdit.editSession?.conflictPreview ? (
         <ConversationFileRewindDialog
           variant="editConflict"
