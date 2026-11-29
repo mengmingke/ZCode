@@ -2028,6 +2028,17 @@ modules:
     layers:
       adapters: .
     owner: runtime
+  # liquid-glass-theme：自定义分支托管模块 [custom] liquid-glass-theme
+  - id: liquid-glass-theme
+    roots:
+      - packages/ui/src/custom/liquid-glass-theme
+    managed: true
+    requires: [shared, ui]
+    publicEntrypoints:
+      - packages/ui/src/custom/liquid-glass-theme/index.ts
+      - packages/ui/src/custom/liquid-glass-theme/contract.ts
+    layers:
+      ui: .
 
 global:
   # 临时时间戳（2026-09-10）：unmanaged-new-file 只约束此日期之后首次入库的文件。

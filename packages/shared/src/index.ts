@@ -95,6 +95,7 @@ export {
   ZCODE_TELEMETRY_REPORT_ENDPOINT,
   ZCODE_AUTO_UPDATE_ENABLED,
   ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED, // [custom] no-auto-update
+  ZCODE_CUSTOM_BUILD, // [custom] custom-build
   mapZCodeEnvToArmsRumEnv,
   normalizeZCodeEnv,
   normalizeZCodeProductFlavor,

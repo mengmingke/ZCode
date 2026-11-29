@@ -7,6 +7,7 @@
 @import "./highspeed/highspeed-activation.css";
 @import "./highspeed/highspeed-share.css";
 @import "./nativeMediaControls.css";
+@import "./custom/liquid-glass-theme/liquidGlassTheme.css"; /* [custom] liquid-glass-theme */
 @source "../../../node_modules/streamdown/dist/*.js"; /* 感觉这行也是不好使呢*/
 
 @plugin "@tailwindcss/typography";

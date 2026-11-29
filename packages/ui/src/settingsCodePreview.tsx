@@ -22,6 +22,8 @@ import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import type { CodePreviewSettings } from "@/store/index.js";
 import { THEME_MODES } from "@/settings/settingsPageConfig.js";
 import { MAX_UI_FONT_SIZE_PX, MIN_UI_FONT_SIZE_PX } from "@/lib/uiFontSize.js";
+import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] liquid-glass-theme
+import { LiquidGlassThemeRow } from "@/custom/liquid-glass-theme/index.js"; // [custom] liquid-glass-theme
 
 function FontSizeInput({
   value,
@@ -143,6 +145,8 @@ export function AppearanceSectionContent({
                 </Select>
               }
             />
+            {/* [custom] liquid-glass-theme */}
+            {ZCODE_CUSTOM_BUILD && <LiquidGlassThemeRow theme={theme} setTheme={setTheme} />}
             <SettingsRow
               searchId="settings.uiFontSize"
               label={intl.formatMessage({ id: "settings.uiFontSize" })}

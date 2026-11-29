@@ -12,6 +12,7 @@ declare const __ZCODE_ARMS_RUM_ENDPOINT__: string;
 declare const __ZCODE_TELEMETRY_REPORT_ENDPOINT__: string;
 declare const __ZCODE_AUTO_UPDATE_ENABLED__: boolean;
 declare const __ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED__: boolean; // [custom] no-auto-update
+declare const __ZCODE_CUSTOM_BUILD__: boolean; // [custom] custom-build
 
 export function normalizeZCodeEnv(value: string | undefined): ZCodeEnv {
   return value?.trim().toLowerCase() === "production" ? "production" : "test";
@@ -73,6 +74,10 @@ export const ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED: boolean =
   typeof __ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED__ !== "undefined"
     ? __ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED__
     : false;
+// [custom] custom-build 自定义构建标识：桌面构建注入 true，未注入的环境（单测、web、CLI）为 false。
+// 自定义功能的入口用它做编译期开关，官方构建与官方测试的行为不变。登记见 CUSTOM.md 第 12 节。
+export const ZCODE_CUSTOM_BUILD: boolean =
+  typeof __ZCODE_CUSTOM_BUILD__ !== "undefined" ? __ZCODE_CUSTOM_BUILD__ : false;
 
 /** 将本地运行态与编译期 ZCODE_ENV 映射为 ARMS 控制台识别的上报环境标签 */
 export function mapZCodeEnvToArmsRumEnv(runtimeEnv: ZCodeRuntimeEnv): ArmsRumEnv {

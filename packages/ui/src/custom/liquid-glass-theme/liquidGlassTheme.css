@@ -1,0 +1,72 @@
+/*
+ * [custom] liquid-glass-theme 液态玻璃主题。规格：docs/custom/liquid-glass-theme.md。
+ *
+ * 只在 <html> 同时带 theme-liquid-glass 与 dark 时生效；选择器特异度高于官方的
+ * .theme-zai-dark / .dark，不依赖引入顺序。关闭开关或主题不是深色时没有规则命中。
+ * 系统开启"减少透明度"时整组规则不生效，保持 Zai Dark 的不透明表面。
+ *
+ * 表面分两级：
+ * - 结构表面（对话区、面板、弹层、菜单）：半透明、模糊身后内容、顶部微光。
+ * - 内容表面（卡片、输入框、标签页、chip）：只变半透明，不加模糊。嵌套模糊叠加代价高，也看不出层次。
+ * 模糊的选择器用官方工具类名（.bg-panel 等）和布局的 data 属性；上游改名时对应表面只是保持不透明。
+ *
+ * 极光强度有上限：光晕最亮处、卡片之上，text-foreground-subtle 仍不低于 4.5:1
+ * （custom/tests/liquid-glass-theme.test.mjs 会按这里的数值复算）。
+ */
+@media (prefers-reduced-transparency: no-preference) {
+  html.theme-liquid-glass.dark {
+    background:
+      radial-gradient(60% 48% at 12% 4%, rgb(96 165 250 / 14%), transparent 70%),
+      radial-gradient(48% 44% at 90% 12%, rgb(167 139 250 / 12%), transparent 70%),
+      radial-gradient(64% 56% at 56% 104%, rgb(45 212 191 / 10%), transparent 72%),
+      linear-gradient(180deg, #17181c 0%, #121316 100%) !important;
+
+    --color-background: transparent;
+    --color-background-win-alt: rgb(255 255 255 / 6%);
+    --color-background-alt: rgb(255 255 255 / 4%);
+    --color-header: rgb(26 27 32 / 78%);
+    --color-panel: rgb(26 27 32 / 64%);
+    --color-sidebar: rgb(22 23 27 / 60%);
+    --color-tab: rgb(26 27 32 / 55%);
+    --color-tab-active: rgb(255 255 255 / 9%);
+    --color-card: rgb(255 255 255 / 5%);
+    --color-card-selected: rgb(255 255 255 / 11%);
+    --color-card-border: rgb(255 255 255 / 12%);
+    --color-popover: rgb(31 32 38 / 90%);
+    --color-popover-header: rgb(31 32 38 / 90%);
+    --color-popover-border: rgb(255 255 255 / 14%);
+    --color-menu: rgb(31 32 38 / 90%);
+    --color-input: rgb(38 39 44 / 84%);
+    --color-input-focused: rgb(42 43 48 / 88%);
+    --color-input-border: rgb(255 255 255 / 12%);
+    --color-input-border-hover: rgb(255 255 255 / 20%);
+    --color-input-border-focused: rgb(255 255 255 / 22%);
+    --color-border: rgb(255 255 255 / 12%);
+    --color-border-hover: rgb(255 255 255 / 20%);
+    --color-secondary: rgb(255 255 255 / 12%);
+    --color-tag: rgb(255 255 255 / 12%);
+    --color-tooltip: rgb(31 32 38 / 94%);
+    --color-tooltip-tag: rgb(255 255 255 / 14%);
+    --color-toast: rgb(31 32 38 / 88%);
+  }
+
+  /* 对话区：官方是不透明页面底色，这里改成一张带色的玻璃，垫在极光上，与侧栏拉开层次。 */
+  html.theme-liquid-glass.dark [data-workspace-conversation-frame] {
+    background-color: rgb(18 19 23 / 46%);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 3%), transparent 28%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    backdrop-filter: blur(24px) saturate(140%);
+  }
+
+  html.theme-liquid-glass.dark :is(.bg-panel, .bg-sidebar, .bg-header) {
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    backdrop-filter: blur(24px) saturate(140%);
+  }
+
+  /* 浮层保持较高的不透明度保证可读；用 background-image 做顶部微光，不覆盖官方的阴影与描边。 */
+  html.theme-liquid-glass.dark :is(.bg-popover, .bg-menu, .bg-tooltip) {
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 6%), transparent 30%);
+    -webkit-backdrop-filter: blur(28px) saturate(150%);
+    backdrop-filter: blur(28px) saturate(150%);
+  }
+}
