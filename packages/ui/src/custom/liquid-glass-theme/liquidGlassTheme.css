@@ -10,16 +10,13 @@
  * - 内容表面（卡片、输入框、标签页、chip）：只变半透明，不加模糊。嵌套模糊叠加代价高，也看不出层次。
  * 模糊的选择器用官方工具类名（.bg-panel 等）和布局的 data 属性；上游改名时对应表面只是保持不透明。
  *
- * 极光强度有上限：光晕最亮处、卡片之上，text-foreground-subtle 仍不低于 4.5:1
- * （custom/tests/liquid-glass-theme.test.mjs 会按这里的数值复算）。
+ * 极光由 aurora.ts 的画布绘制（按屏幕分辨率、连续缓慢飘动），垫在玻璃表面之下；
+ * 对话区遮罩调得较亮，让极光和壁纸都看得清。见 docs/custom/liquid-glass-theme.md"流动极光"。
  */
 @media (prefers-reduced-transparency: no-preference) {
   html.theme-liquid-glass.dark {
-    background:
-      radial-gradient(60% 48% at 12% 4%, rgb(96 165 250 / 14%), transparent 70%),
-      radial-gradient(48% 44% at 90% 12%, rgb(167 139 250 / 12%), transparent 70%),
-      radial-gradient(64% 56% at 56% 104%, rgb(45 212 191 / 10%), transparent 72%),
-      linear-gradient(180deg, #17181c 0%, #121316 100%) !important;
+    /* 底色在这里；流动极光由 aurora.ts 的画布垫在上面，底色不用动。 */
+    background: linear-gradient(180deg, #17181c 0%, #121316 100%) !important;
 
     --color-background: transparent;
     --color-background-win-alt: rgb(255 255 255 / 6%);
@@ -50,12 +47,35 @@
     --color-toast: rgb(31 32 38 / 88%);
   }
 
-  /* 对话区：官方是不透明页面底色，这里改成一张带色的玻璃，垫在极光上，与侧栏拉开层次。 */
+  /* 自定义背景（壁纸）：初始化入口把接近原图的图片挂成 <html> 上的 --zcode-custom-background。
+     只在液态玻璃生效时显示并取代极光；属性缺失时退回极光底色，不会露出空白。
+     顶层叠一层可调压暗（--zcode-custom-bg-dim），让用户用「亮度」滑杆控制图片明暗。 */
+  html.theme-liquid-glass.dark.theme-custom-background {
+    background-image:
+      linear-gradient(
+        rgb(10 11 14 / var(--zcode-custom-bg-dim, 0.15)),
+        rgb(10 11 14 / var(--zcode-custom-bg-dim, 0.15))
+      ),
+      var(--zcode-custom-background, linear-gradient(180deg, #17181c 0%, #121316 100%)) !important;
+    background-position: center !important;
+    background-repeat: no-repeat !important;
+    background-size: cover !important;
+  }
+
+  /* 对话区：官方是不透明页面底色，这里改成一层较亮的玻璃，垫在极光/壁纸上。
+     遮罩和模糊都调小，让身后的极光或壁纸看得清；文字可读性靠这层底色与玻璃表面自身。 */
   html.theme-liquid-glass.dark [data-workspace-conversation-frame] {
-    background-color: rgb(18 19 23 / 46%);
+    background-color: rgb(18 19 23 / 20%);
     background-image: linear-gradient(180deg, rgb(255 255 255 / 3%), transparent 28%);
-    -webkit-backdrop-filter: blur(24px) saturate(140%);
-    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(10px) saturate(130%);
+    backdrop-filter: blur(10px) saturate(130%);
+  }
+
+  /* 设了壁纸：对话区底色更亮，磨砂模糊由用户的「磨砂程度」滑杆（--zcode-custom-bg-blur）控制。 */
+  html.theme-liquid-glass.dark.theme-custom-background [data-workspace-conversation-frame] {
+    background-color: rgb(18 19 23 / 12%);
+    -webkit-backdrop-filter: blur(var(--zcode-custom-bg-blur, 8px)) saturate(120%);
+    backdrop-filter: blur(var(--zcode-custom-bg-blur, 8px)) saturate(120%);
   }
 
   html.theme-liquid-glass.dark :is(.bg-panel, .bg-sidebar, .bg-header) {
@@ -69,4 +89,37 @@
     -webkit-backdrop-filter: blur(28px) saturate(150%);
     backdrop-filter: blur(28px) saturate(150%);
   }
+
+  /* Bugfix: Radix 的二级菜单不走 Portal，渲染在一级菜单的 DOM 里，靠 position: fixed 浮到一级菜单外面。
+     backdrop-filter 会让元素成为 fixed 后代的包含块：模糊直接挂在浮层根节点上时，二级菜单的定位基准
+     变成一级菜单，被它的 overflow 裁掉，不可见也不可点，横向滚动一级菜单才会在菜单框里露出来。
+     popper 浮层（下拉菜单、右键菜单、气泡、提示）改为把模糊挂到外层定位包裹层的 ::before 上。包裹层
+     本来就带 transform，一直是 fixed 后代的包含块，floating-ui 也一直按它算坐标，所以不改变任何定位。
+     ::before 是叶子，不会截断二级菜单自己的模糊；它画在包裹层的最底层，根节点的底色、微光和描边
+     保持清晰，观感与挂在根节点上时一致。规格见 docs/custom/liquid-glass-theme.md"二级菜单"一节。
+     shortcut: 包裹层是直角，浮层圆角之外的四个小角会被一并模糊；在花哨背景上看得出来时再按圆角裁剪。 */
+  html.theme-liquid-glass.dark
+    [data-radix-popper-content-wrapper]:has(> :is(.bg-popover, .bg-menu, .bg-tooltip))::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    -webkit-backdrop-filter: blur(28px) saturate(150%);
+    backdrop-filter: blur(28px) saturate(150%);
+  }
+  html.theme-liquid-glass.dark
+    [data-radix-popper-content-wrapper]
+    > :is(.bg-popover, .bg-menu, .bg-tooltip) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* 极光画布由 aurora.ts 挂载，并按玻璃/壁纸/主题/动效状态显隐；这里只固定定位，垫在内容之下。 */
+canvas.zcode-aurora {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
 }

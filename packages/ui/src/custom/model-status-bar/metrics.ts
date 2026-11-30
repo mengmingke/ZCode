@@ -6,9 +6,10 @@ import { calculateOutputTps } from "@zcode/shared";
 import type { ModelRequestMetricsFact } from "@zcode/shared/zcode-protocol-v4";
 
 /** 实时速率的滑动窗口（毫秒）。 */
-export const RATE_WINDOW_MS = 4000;
+export const RATE_WINDOW_MS = 2000;
 /** 窗口内首尾样本至少间隔这么久才出速率，避免相邻样本相除放大抖动。 */
-const MIN_RATE_SPAN_MS = 1000;
+const MIN_RATE_SPAN_MS = 200;
+const MIN_FINAL_RATE_SPAN_MS = 40;
 /**
  * 一次投影通知里到达的估算 token 超过这个数，视为断线重连后的回放：不计入速率窗口，并重置窗口基线。
  * shortcut: 按量判断回放，阈值以下的回放仍会被当成实时流量；请求完成后会被精确值覆盖。
@@ -18,6 +19,7 @@ const REPLAY_TOKEN_THRESHOLD = 800;
 export interface StreamTextRow {
   rowId: number;
   text: string;
+  responseId?: string;
 }
 
 export interface TurnFacts {
@@ -45,8 +47,10 @@ export interface StatusBarModel {
   /** 首 token 延迟（毫秒）。 */
   ttftMs: number | null;
   tokensPerSecond: number | null;
+  rateEstimated?: boolean;
   /** 最近一轮的输出 token。 */
   turnOutputTokens: number | null;
+  outputEstimated?: boolean;
   rounds: number;
   inputTokens: number | null;
   cacheReadTokens: number | null;
@@ -118,31 +122,45 @@ export class StatusBarTracker {
   private fresh = false;
   private turnStartedAt: number | null = null;
   private rowLengths = new Map<number, number>();
+  private responseId: string | undefined;
   /** 当前请求内的估算输出；请求完成并拿到精确值后清零。 */
   private estimatedTokens = 0;
   private confirmedTokens = 0;
+  private approximateCompletedTokens = 0;
+  private requestIds = new Set<string>();
+  private hasIncompleteRate = false;
   private confirmedDecodeMs = 0;
   private samples: Sample[] = [];
   private firstDeltaAt: number | null = null;
   private firstContentMs: number | null = null;
   private lastRate: number | null = null;
+  private lastRateEstimated = false;
 
   /** 官方请求指标到达。只接受当前轮的请求；首个请求的首内容时间作为本轮的首 token。 */
   recordRequest(fact: ModelRequestMetricsFact): void {
-    if (fact.turnId !== undefined && fact.turnId !== this.turnId) return;
-    if (this.firstContentMs === null && fact.timeToFirstContentMs !== undefined) {
+    if (!this.turnKey || fact.turnId !== this.turnId || this.requestIds.has(fact.requestId)) return;
+    this.requestIds.add(fact.requestId);
+    if (this.requestIds.size === 1 && fact.timeToFirstContentMs !== undefined) {
       this.firstContentMs = fact.timeToFirstContentMs;
     }
-    // 与开发者工具面板、扩展进程同一定义：生成时长 = 请求时长 − 首内容时间。
     const decodeMs =
-      fact.timeToFirstContentMs !== undefined && fact.durationMs > fact.timeToFirstContentMs
-        ? fact.durationMs - fact.timeToFirstContentMs
-        : null;
-    if (fact.outputTokens !== undefined) this.confirmedTokens += fact.outputTokens;
-    if (decodeMs !== null) this.confirmedDecodeMs += decodeMs;
+      fact.timeToFirstContentMs === undefined ? null : fact.durationMs - fact.timeToFirstContentMs;
+    // 有可见文本却返回零用量时，按缺少用量处理，避免兼容 API 清掉已有估算。
+    const outputTokens =
+      fact.outputTokens === 0 && this.estimatedTokens > 0 ? undefined : fact.outputTokens;
+    const rate = calculateOutputTps(outputTokens, decodeMs);
+    if (outputTokens === undefined) this.approximateCompletedTokens += this.estimatedTokens;
+    else this.confirmedTokens += outputTokens;
+    if (rate !== null && rate > 0 && decodeMs !== null) {
+      this.confirmedDecodeMs += decodeMs;
+      this.lastRate = rate;
+      this.lastRateEstimated = false;
+    } else {
+      this.hasIncompleteRate = true;
+      this.updateLiveRate(MIN_FINAL_RATE_SPAN_MS);
+    }
     this.estimatedTokens = 0;
     this.samples = [];
-    this.firstDeltaAt = null;
   }
 
   /** 每次投影通知调用；返回当前应显示的模型。重复调用同一份事实结果不变。 */
@@ -155,8 +173,9 @@ export class StatusBarTracker {
       if (turn.key !== this.turnKey || restarted) this.begin(turn, facts.streamRows, now);
       this.turnRunning = turn.state === "running";
       this.ingest(facts.streamRows, now);
+      if (!this.turnRunning) this.updateLiveRate(MIN_FINAL_RATE_SPAN_MS);
     }
-    return this.derive(facts, now);
+    return this.derive(facts);
   }
 
   private reset(): void {
@@ -164,13 +183,18 @@ export class StatusBarTracker {
     this.turnId = undefined;
     this.turnRunning = false;
     this.rowLengths = new Map();
+    this.responseId = undefined;
     this.estimatedTokens = 0;
     this.confirmedTokens = 0;
+    this.approximateCompletedTokens = 0;
+    this.requestIds.clear();
+    this.hasIncompleteRate = false;
     this.confirmedDecodeMs = 0;
     this.samples = [];
     this.firstDeltaAt = null;
     this.firstContentMs = null;
     this.lastRate = null;
+    this.lastRateEstimated = false;
   }
 
   private begin(turn: TurnFacts, rows: readonly StreamTextRow[], now: number): void {
@@ -180,13 +204,18 @@ export class StatusBarTracker {
     this.fresh = turn.state === "running" && !rows.some((row) => row.text.length > 0);
     this.turnStartedAt = this.fresh ? now : null;
     this.rowLengths = new Map(rows.map((row) => [row.rowId, row.text.length]));
+    this.responseId = rows.at(-1)?.responseId;
     this.estimatedTokens = 0;
     this.confirmedTokens = 0;
+    this.approximateCompletedTokens = 0;
+    this.requestIds.clear();
+    this.hasIncompleteRate = false;
     this.confirmedDecodeMs = 0;
     this.samples = [];
     this.firstDeltaAt = null;
     this.firstContentMs = null;
     this.lastRate = null;
+    this.lastRateEstimated = false;
   }
 
   private ingest(rows: readonly StreamTextRow[], now: number): void {
@@ -194,34 +223,42 @@ export class StatusBarTracker {
     for (const row of rows) {
       const previousLength = this.rowLengths.get(row.rowId) ?? 0;
       if (row.text.length <= previousLength) continue;
-      added += estimateTokens(row.text.slice(previousLength));
+      if (row.responseId && row.responseId !== this.responseId) {
+        // 请求换代时以新响应为采样起点，避免将中间的工具等待混入生成时间。
+        this.responseId = row.responseId;
+        this.samples = [];
+        added = 0;
+      }
+      const tokens = estimateTokens(row.text.slice(previousLength));
+      added += tokens;
+      this.estimatedTokens += tokens;
       this.rowLengths.set(row.rowId, row.text.length);
     }
     if (added <= 0) return;
-    this.estimatedTokens += added;
     // 回放的量不进速率窗口，并以它为新的基线，否则窗口首尾相减时会把这一跳算成实时速度。
     if (added > REPLAY_TOKEN_THRESHOLD) {
       this.samples = [];
       return;
     }
     this.firstDeltaAt ??= now;
+    // 采样按投影到达时刻，渲染节流不能把多帧折成一个样本。
+    this.samples = this.samples.filter((sample) => sample.at >= now - RATE_WINDOW_MS);
     this.samples.push({ at: now, tokens: this.estimatedTokens });
+    this.updateLiveRate(MIN_RATE_SPAN_MS);
   }
 
-  private liveRate(now: number): number | null {
-    const floor = now - RATE_WINDOW_MS;
-    this.samples = this.samples.filter((sample) => sample.at >= floor);
+  private updateLiveRate(minSpanMs: number): void {
     const first = this.samples[0];
     const last = this.samples.at(-1);
-    if (!first || !last) return null;
+    if (!first || !last) return;
     const spanMs = last.at - first.at;
     const tokens = last.tokens - first.tokens;
-    if (spanMs < MIN_RATE_SPAN_MS || tokens <= 0) return null;
+    if (spanMs < minSpanMs || tokens <= 0) return;
     this.lastRate = (tokens * 1000) / spanMs;
-    return this.lastRate;
+    this.lastRateEstimated = true;
   }
 
-  private derive(facts: StatusFacts, now: number): StatusBarModel {
+  private derive(facts: StatusFacts): StatusBarModel {
     const turn = facts.turn;
     if (!turn) {
       return {
@@ -246,25 +283,25 @@ export class StatusBarTracker {
     ) {
       ttftMs = Math.max(0, this.firstDeltaAt - this.turnStartedAt);
     }
-    let tokensPerSecond: number | null;
-    if (this.turnRunning) {
-      tokensPerSecond = this.liveRate(now) ?? this.lastRate;
-    } else {
-      // 轮结束后用精确值：输出 token ÷ 生成时长。没有请求指标时保留最后一次估算。
-      tokensPerSecond =
-        calculateOutputTps(
-          this.confirmedTokens > 0 ? this.confirmedTokens : undefined,
-          this.confirmedDecodeMs > 0 ? this.confirmedDecodeMs : null,
-        ) ?? this.lastRate;
-    }
-    const estimatedOutput = this.confirmedTokens + this.estimatedTokens;
+    const confirmedRate =
+      !this.turnRunning && !this.hasIncompleteRate
+        ? calculateOutputTps(this.confirmedTokens, this.confirmedDecodeMs)
+        : null;
+    const authoritativeOutput = Math.max(turn.outputTokens ?? 0, this.confirmedTokens);
+    // 已结束的轮优先使用投影用量，同时保留明确缺少用量的请求估算。
+    const pendingOutput = this.turnRunning || authoritativeOutput === 0 ? this.estimatedTokens : 0;
+    const displayOutput = Math.max(
+      authoritativeOutput,
+      this.confirmedTokens + this.approximateCompletedTokens + pendingOutput,
+    );
     const { cumulative } = facts;
     return {
       running: this.turnRunning,
       ttftMs,
-      tokensPerSecond,
-      turnOutputTokens:
-        turn.outputTokens ?? (estimatedOutput > 0 ? Math.round(estimatedOutput) : null),
+      tokensPerSecond: confirmedRate ?? this.lastRate,
+      rateEstimated: confirmedRate === null && this.lastRateEstimated,
+      turnOutputTokens: displayOutput > 0 ? Math.round(displayOutput) : (turn.outputTokens ?? null),
+      outputEstimated: displayOutput > authoritativeOutput,
       rounds: facts.rounds,
       inputTokens: cumulative.inputTokens > 0 ? cumulative.inputTokens : null,
       cacheReadTokens: cumulative.cacheReadTokens > 0 ? cumulative.cacheReadTokens : null,

@@ -31,6 +31,7 @@ export type {
 } from "./git-graph/layout.js";
 export { SSHDialog, RemoteConnectionDialog } from "./SSHDialog.js";
 export { useTheme } from "./useTheme.js";
+export { initializeLiquidGlassTheme } from "./custom/liquid-glass-theme/index.js"; // [custom] liquid-glass-theme
 export type { Theme } from "./useTheme.js";
 export { useTestActions } from "./test-actions.js";
 export type { TestActions } from "./test-actions.js";

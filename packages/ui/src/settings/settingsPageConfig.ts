@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { isSettingsSectionEnabled, type SettingsSectionId } from "@/lib/settingsNavigation.js";
 import type { Theme } from "@/useTheme.js";
+import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] custom-settings
 
 export const THEME_MODES: Array<{
   mode: Theme;
@@ -243,6 +244,10 @@ export function createSettingsPageConfig({
     if (section.id === "computerUse" && !showComputerUse) return false;
     return isSettingsSectionEnabled(section.id);
   });
+  // [custom] custom-settings
+  if (ZCODE_CUSTOM_BUILD && isDesktop) {
+    settingsSections.push({ id: "custom", icon: WandSparkles, titleId: "custom", groupId: "basics" });
+  }
   const settingsSectionGroups = BASE_SETTINGS_SECTION_GROUPS.map((group) => ({
     ...group,
     sections: settingsSections.filter((section) => section.groupId === group.id),
@@ -272,6 +277,7 @@ export type { SettingsSectionId };
 
 /** 依赖本机 Source Server 管理与设备连接的设置页，Web 与手机远控不显示。 */
 const DESKTOP_ONLY_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
+  "custom", // [custom] custom-settings
   "remoteDevices",
   "dataSync",
   "shares",

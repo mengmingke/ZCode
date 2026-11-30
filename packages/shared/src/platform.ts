@@ -9,6 +9,7 @@ import type {
   SSHConnectOptions,
   WSLConnectOptions,
 } from "./remoteTarget.js";
+import type { DesktopPetSettingsPort } from "./custom/pet-settings/contract.js"; // [custom] pet-settings-protocol
 import type { PluginSandboxPlatformPort } from "./mcp-apps/contract.js";
 import type {
   LoadCliMcpFromUserDirectoryRequest,
@@ -1128,6 +1129,7 @@ export interface IPlatformService {
    * 设置页据此决定 Linux 上的开关是否置灰。
    */
   getCloseToTrayCapability?(): Promise<DesktopCloseToTrayCapability>;
+  petSettings?: DesktopPetSettingsPort; // [custom] pet-settings-protocol
 
   /** 快捷键设置页录制态开关；桌面端 main 据此暂时摘除可配置菜单 accelerator，Web 可忽略 */
   setShortcutRecordingActive?(active: boolean): void;

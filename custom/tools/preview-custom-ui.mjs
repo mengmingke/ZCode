@@ -167,13 +167,9 @@ ${
 
 const SETTINGS = `
 <div class="mx-auto" style="position:absolute;left:50%;top:40px;width:640px;max-width:calc(100% - 48px);transform:translateX(-50%)">
-  <h3 class="text-ui-lg font-semibold text-foreground">外观</h3>
-  <p class="mt-1 text-ui-base leading-6 text-foreground-subtle">调整 ZCode 的界面主题与显示细节。</p>
+  <h3 class="text-ui-lg font-semibold text-foreground">自定义</h3>
+  <h4 class="mt-4 text-ui-base font-semibold text-foreground">外观</h4>
   <div class="mt-3 rounded-xl border border-border bg-card">
-    <div class="grid grid-cols-[minmax(0,1fr)_192px] items-center gap-4 border-t border-border px-4 py-3 first:border-t-0">
-      <div class="min-w-0"><div class="text-ui-base text-foreground">主题</div><div class="text-ui-sm text-foreground-subtle">选择界面的明暗风格</div></div>
-      <button class="inline-flex h-9 w-full items-center justify-between rounded-md border border-input-border bg-input px-3 text-ui-base text-foreground">深色<span class="text-foreground-subtlest">⌄</span></button>
-    </div>
     <div class="grid grid-cols-[minmax(0,1fr)_192px] items-center gap-4 border-t border-border px-4 py-3">
       <div class="min-w-0"><div class="text-ui-base text-foreground">液态玻璃</div><div class="text-ui-sm text-foreground-subtle">在深色主题上叠加半透明玻璃表面与极光背景</div></div>
       <div class="flex justify-end">
@@ -183,10 +179,12 @@ const SETTINGS = `
       </div>
     </div>
     <div class="grid grid-cols-[minmax(0,1fr)_192px] items-center gap-4 border-t border-border px-4 py-3">
-      <div class="min-w-0"><div class="text-ui-base text-foreground">界面字号</div></div>
-      <button class="inline-flex h-9 w-full items-center rounded-md border border-input-border bg-input px-3 text-ui-base text-foreground">14px</button>
+      <div class="min-w-0"><div class="text-ui-base text-foreground">背景图片</div></div>
+      <button class="inline-flex h-9 w-full items-center rounded-md border border-input-border bg-input px-3 text-ui-base text-foreground">选择图片…</button>
     </div>
   </div>
+  <h4 class="mt-4 text-ui-base font-semibold text-foreground">桌宠</h4>
+  <div class="mt-3 rounded-xl border border-border bg-card p-4 text-ui-base text-foreground">请以独立模式启动 dsh-pet，然后重试。</div>
 </div>
 `;
 
@@ -219,7 +217,7 @@ const pages = {
   "zai-light.html": page("theme-zai-light", "Zai Light（对照）", shell()),
   "settings-liquid-glass.html": page(
     "dark theme-zai-dark theme-liquid-glass",
-    "设置 → 外观（液态玻璃）",
+    "设置 → 自定义",
     shell({ blank: true }) + SETTINGS,
   ),
   "status-bar-dark.html": page(

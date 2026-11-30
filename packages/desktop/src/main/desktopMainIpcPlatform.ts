@@ -1,6 +1,8 @@
 import { decorateRequestSecurityLogArgs } from "./request-security-edition/index.js";
 /* eslint-disable max-lines -- 桌面平台 IPC 集中装配，拆散会让权限边界更难审计；行数随平台能力增长。 */
 import { BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
+import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] desktop-pet-settings
+import { registerDesktopPetSettingsIpc } from "../custom/pet-settings/index.js"; // [custom] desktop-pet-settings
 import { readZCodeStdioTapDevState } from "@zcode/services/node";
 import {
   DesktopCommandIds,
@@ -42,6 +44,7 @@ import {
 } from "./resourceManagerWindow.js";
 import { registerResourceManagerStorageIpc } from "./resourceManagerStorage.js";
 import { registerResourceManagerNetworkIpc } from "./resourceManagerNetwork.js";
+import { isAppOriginMainWindowUrl } from "./desktopWindowChrome.js"; // [custom] desktop-pet-settings
 import { applyWindowsTitleBarTheme, getWindowOverlayTheme } from "./desktopWindowChrome.js";
 import { syncWindowControlsOverlayForZoomLevel } from "./desktopWindowButtonPosition.js";
 import { resolveDesktopZoomLevelFromFactor } from "./desktopZoom.js";
@@ -125,6 +128,13 @@ export function registerPlatformIpcHandlers(options: {
   /** Browser tab 关闭、挂起、恢复与跨重启 shell IPC。 */
   browserViewResidencyHandlers?: BrowserViewResidencyIpcHandlers;
 }) {
+  // [custom] desktop-pet-settings
+  if (ZCODE_CUSTOM_BUILD) {
+    registerDesktopPetSettingsIpc(ipcMain, (event) => {
+      const frame = event.senderFrame;
+      return frame?.parent === null && isAppOriginMainWindowUrl(frame.url);
+    });
+  }
   ipcMain.handle(PlatformChannels.SelectDirectory, async () => {
     const result = await dialog.showOpenDialog({
       properties: ["openDirectory", "createDirectory"],

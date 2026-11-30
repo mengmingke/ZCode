@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Locale } from "@zcode/shared";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { useZCodeAgentService } from "@/hooks/useZCodeAgentService.js";
@@ -12,7 +12,7 @@ import {
 import { StatusBarView, type StatusBarLabels } from "./StatusBarView.js";
 
 /** 生成中的重渲染间隔。 */
-const REFRESH_INTERVAL_MS = 500;
+const REFRESH_INTERVAL_MS = 200;
 
 // 自定义文案放模块内，按当前语言取值，不合并进官方语言文件（CUSTOM.md 第 5 节）。
 const LABELS: Partial<Record<Locale, StatusBarLabels>> = {
@@ -40,8 +40,8 @@ const LABELS: Partial<Record<Locale, StatusBarLabels>> = {
 function readFacts(
   store: NonNullable<ModelStatusBarProps["store"]>,
   sessionId: string,
+  snapshot = store.getState().snapshot,
 ): StatusFacts | null {
-  const snapshot = store.getState().snapshot;
   if (!snapshot || snapshot.sessionId !== sessionId) return null;
   let turn: StatusFacts["turn"] = null;
   let rounds = 0;
@@ -49,14 +49,18 @@ function readFacts(
   for (const row of snapshot.rows.window) {
     if (row.kind === "turnHeader") {
       rounds += 1;
+      streamRows.length = 0;
       turn = {
-        key: `${row.turnId}:${row.startedAt}`,
+        key: `${snapshot.logEpoch}:${row.turnId}:${row.startedAt}`,
         turnId: row.turnId,
         state: row.state,
         outputTokens: row.outputTokens,
       };
-    } else if (row.kind === "assistantText" || row.kind === "reasoning") {
-      streamRows.push({ rowId: row.rowId, text: row.text });
+    } else if (
+      row.turnId === turn?.turnId &&
+      (row.kind === "assistantText" || row.kind === "reasoning")
+    ) {
+      streamRows.push({ rowId: row.rowId, text: row.text, responseId: row.assistantResponseId });
     }
   }
   const usage = snapshot.usage;
@@ -83,57 +87,89 @@ export function ModelStatusBar({
     remoteSessionId ?? null,
     workspaceIdentity ?? null,
   );
-  const trackerRef = useRef<StatusBarTracker | null>(null);
-  const [model, setModel] = useState<StatusBarModel | null>(null);
+  const [observed, setObserved] = useState<{
+    store: ModelStatusBarProps["store"];
+    sessionId: string;
+    model: StatusBarModel;
+  } | null>(null);
 
-  // 只读订阅会话投影：生成中最多每 REFRESH_INTERVAL_MS 毫秒重渲染一次，不生成时立即更新且没有定时器。
   useEffect(() => {
     if (!store || !sessionId) return;
-    const tracker = new StatusBarTracker();
-    trackerRef.current = tracker;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const tick = () => {
-      timer = null;
-      const facts = readFacts(store, sessionId);
-      if (facts) setModel(tracker.update(facts, performance.now()));
+    let tracker = new StatusBarTracker();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let previousSnapshot: ReturnType<typeof store.getState>["snapshot"] = null;
+    let previousTurn: string | undefined;
+    let latest: StatusBarModel | undefined;
+    let published: StatusBarModel | undefined;
+    let publishedAt = -Infinity;
+    const publish = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+      if (!latest) return;
+      if (
+        published &&
+        Object.keys(latest).every(
+          (key) => latest![key as keyof StatusBarModel] === published![key as keyof StatusBarModel],
+        )
+      )
+        return;
+      published = latest;
+      publishedAt = performance.now();
+      setObserved({ store, sessionId, model: latest });
     };
     const onChange = () => {
-      if (timer !== null) return;
-      const facts = readFacts(store, sessionId);
-      if (!facts) return;
-      if (facts.turn?.state === "running") {
-        timer = setTimeout(tick, REFRESH_INTERVAL_MS);
+      const snapshot = store.getState().snapshot;
+      if (snapshot === previousSnapshot) return;
+      previousSnapshot = snapshot;
+      const facts = readFacts(store, sessionId, snapshot);
+      if (!facts) {
+        // 投影失效后，旧定时器和样本都不能覆盖随后恢复的状态。
+        clearTimeout(timer);
+        timer = undefined;
+        tracker = new StatusBarTracker();
+        latest = published = undefined;
+        previousTurn = undefined;
+        setObserved(null);
         return;
       }
-      setModel(tracker.update(facts, performance.now()));
+      const now = performance.now();
+      const turn = facts.turn?.key;
+      latest = tracker.update(facts, now);
+      // 旧实现等到定时器才读快照，快轮可能错过全部中间帧。这里每帧采样，只合并 React 更新。
+      const immediate =
+        turn !== previousTurn ||
+        latest.running !== published?.running ||
+        (latest.ttftMs !== null && published?.ttftMs == null) ||
+        (latest.tokensPerSecond !== null && published?.tokensPerSecond == null) ||
+        !latest.running;
+      previousTurn = turn;
+      const remaining = REFRESH_INTERVAL_MS - (now - publishedAt);
+      if (immediate || remaining <= 0) publish();
+      else timer ??= setTimeout(publish, remaining);
     };
     onChange();
     const unsubscribe = store.subscribe(onChange);
-    return () => {
-      unsubscribe();
-      if (timer !== null) clearTimeout(timer);
-      trackerRef.current = null;
-    };
-  }, [store, sessionId]);
-
-  // 官方模型请求指标：请求完成后用精确的首内容时间、输出与生成时长覆盖估算。旧 CLI / Host 不发时保持估算。
-  useEffect(() => {
-    if (!store || !sessionId) return;
-    const subscribe = zcodeAgentService.onDynamicModelRequestMetrics;
-    if (!subscribe) return;
-    const subscription = subscribe({
+    const subscription = zcodeAgentService.onDynamicModelRequestMetrics?.({
       workspacePath,
       ...(workspaceIdentity ? { workspaceIdentity } : {}),
     })((fact) => {
       if (fact.sessionId !== sessionId || fact.querySource !== "main_turn") return;
-      const tracker = trackerRef.current;
-      if (!tracker) return;
-      tracker.recordRequest(fact);
       const facts = readFacts(store, sessionId);
-      if (facts) setModel(tracker.update(facts, performance.now()));
+      if (!facts) return;
+      tracker.recordRequest(fact);
+      latest = tracker.update(facts, performance.now());
+      publish();
     });
-    return () => subscription.dispose();
+    return () => {
+      unsubscribe();
+      subscription?.dispose();
+      if (timer !== undefined) clearTimeout(timer);
+    };
   }, [store, sessionId, workspacePath, workspaceIdentity, zcodeAgentService]);
+  const model =
+    observed && observed.store === store && observed.sessionId === sessionId
+      ? observed.model
+      : null;
 
   return model ? <StatusBarView model={model} labels={labels} /> : null;
 }

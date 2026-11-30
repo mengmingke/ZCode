@@ -3,7 +3,7 @@
  * 规格：docs/custom/liquid-glass-theme.md。
  */
 
-/** localStorage 键。desktop renderer 的 main.tsx 首帧内联脚本里有一份同名 Literal，改名要同步。 */
+/** 液态玻璃偏好的 localStorage 键。 */
 export const LIQUID_GLASS_STORAGE_KEY = "zcode-custom-liquid-glass";
 /** `<html>` 上的标记 class；液态玻璃样式只在它和官方的 `dark` 同时存在时生效。 */
 export const LIQUID_GLASS_CLASS = "theme-liquid-glass";

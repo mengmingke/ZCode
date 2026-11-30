@@ -100,6 +100,19 @@ export {
   normalizeZCodeEnv,
   normalizeZCodeProductFlavor,
 } from "./env.js";
+// [custom] pet-settings-protocol
+export {
+  DesktopPetSettingsChannels,
+  desktopPetSettingsSchema,
+  desktopPetUpdateSchema,
+  PET_CORNERS,
+  PET_DISPLAYS,
+  type DesktopPetSettings,
+  type DesktopPetSettingsResult,
+  type DesktopPetLaunchResult,
+  type DesktopPetUpdate,
+  type DesktopPetSettingsPort,
+} from "./custom/pet-settings/contract.js";
 export * from "./errors.js";
 export {
   USER_INSTRUCTIONS_MAX_BYTES,

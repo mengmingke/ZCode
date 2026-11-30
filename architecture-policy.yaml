@@ -2051,6 +2051,32 @@ modules:
     layers:
       ui: .
 
+  # [custom] pet-settings-protocol
+  - id: pet-settings-protocol
+    roots: [packages/shared/src/custom/pet-settings]
+    managed: true
+    requires: []
+    publicEntrypoints: [packages/shared/src/custom/pet-settings/contract.ts]
+    layers: {contract: .}
+  # [custom] desktop-pet-settings
+  - id: desktop-pet-settings
+    roots: [packages/desktop/src/custom/pet-settings]
+    managed: true
+    requires: [pet-settings-protocol, shared]
+    publicEntrypoints:
+      - packages/desktop/src/custom/pet-settings/index.ts
+      - packages/desktop/src/custom/pet-settings/contract.ts
+    layers: {adapters: .}
+  # [custom] custom-settings
+  - id: custom-settings
+    roots: [packages/ui/src/custom/custom-settings]
+    managed: true
+    requires: [liquid-glass-theme, pet-settings-protocol, shared, ui]
+    publicEntrypoints:
+      - packages/ui/src/custom/custom-settings/index.ts
+      - packages/ui/src/custom/custom-settings/contract.ts
+    layers: {ui: .}
+
 global:
   # 临时时间戳（2026-09-10）：unmanaged-new-file 只约束此日期之后首次入库的文件。
   # 基于领先 staging 很多的分支开工时，merge-base 之前的"新增"文件不应被追溯。

@@ -38,7 +38,11 @@ test("自定义入口在调用处用 ZCODE_CUSTOM_BUILD 做了编译期开关", 
   const { readFileSync } = await import("node:fs");
   const read = (path) => readFileSync(resolve(import.meta.dirname, "../..", path), "utf8");
   assert.match(
-    read("packages/ui/src/settingsCodePreview.tsx"),
-    /ZCODE_CUSTOM_BUILD && <LiquidGlassThemeRow /,
+    read("packages/ui/src/SettingsPage.tsx"),
+    /ZCODE_CUSTOM_BUILD && activeSection === "custom"\s*\? \(\s*<CustomSettingsSection\b/,
+  );
+  assert.match(
+    read("packages/ui/src/settings/settingsPageConfig.ts"),
+    /if \(ZCODE_CUSTOM_BUILD && isDesktop\) \{\s*settingsSections\.push\(\{ id: "custom"/,
   );
 });

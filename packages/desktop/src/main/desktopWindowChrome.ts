@@ -310,7 +310,7 @@ export function guardWindowNavigation(
 
 // 主窗口顶层导航只能停留在应用自身的渲染入口。判定条件与 desktopHostProcess 的 loadWindow 保持一致：
 // 生产包忽略继承的 ELECTRON_RENDERER_URL，避免开发地址被当作可信来源。
-function isAppOriginMainWindowUrl(url: string): boolean {
+export function isAppOriginMainWindowUrl(url: string): boolean { // [custom] desktop-pet-settings
   try {
     const target = new URL(url);
     if (!app.isPackaged && process.env["ELECTRON_RENDERER_URL"]) {

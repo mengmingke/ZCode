@@ -21,6 +21,7 @@ import {
   databaseStartupStateSchema,
   databaseStartupPortPayloadSchema,
 } from "@zcode/shared";
+import { DesktopPetSettingsChannels, ZCODE_CUSTOM_BUILD, type DesktopPetSettingsPort } from "@zcode/shared"; // [custom] desktop-pet-settings
 /* eslint-disable max-lines -- preload bridge 集中暴露桌面平台 IPC，拆散会让 contextBridge 权限边界更难审计。 */
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import {
@@ -286,6 +287,14 @@ window.addEventListener("DOMContentLoaded", updateRendererProcessTitle, {
  * 通过 MessagePort RPC 访问，不再经过此 bridge。
  */
 contextBridge.exposeInMainWorld("zcode", {
+  // [custom] desktop-pet-settings
+  ...(ZCODE_CUSTOM_BUILD ? {
+    petSettings: {
+      read: () => ipcRenderer.invoke(DesktopPetSettingsChannels.Read),
+      update: (input) => ipcRenderer.invoke(DesktopPetSettingsChannels.Update, input),
+      launch: () => ipcRenderer.invoke(DesktopPetSettingsChannels.Launch),
+    } satisfies DesktopPetSettingsPort,
+  } : {}),
   executePreinstalledToolsCommand: async (command: PreinstalledToolsCommand): Promise<void> => {
     await ipcRenderer.invoke(
       PlatformChannels.ExecutePreinstalledToolsCommand,

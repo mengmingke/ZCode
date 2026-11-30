@@ -17,6 +17,7 @@ import {
   playTaskNotificationSound,
   setStreamClientId,
   setReactErrorArmsReporter,
+  initializeLiquidGlassTheme, // [custom] liquid-glass-theme
 } from "@zcode/ui";
 import "@zcode/ui/styles.css";
 import { connectViaMessagePort, createMessagePortServiceConnection } from "@zcode/client";
@@ -30,6 +31,7 @@ import {
   type LaunchMarks,
   DEFAULT_LOCALE,
   isLocale,
+  ZCODE_CUSTOM_BUILD, // [custom] liquid-glass-theme
 } from "@zcode/shared";
 import type { Locale } from "@zcode/shared";
 import type { IServiceAccessor } from "@zcode/services";
@@ -102,17 +104,7 @@ function registerE2EStoreBridgesIfEnabled() {
   if (resolved === "dark") document.documentElement.classList.add("dark");
   document.documentElement.classList.toggle("theme-zai-light", appliedTheme === "zai-light");
   document.documentElement.classList.toggle("theme-zai-dark", appliedTheme === "zai-dark");
-  // [custom] liquid-glass-theme 首帧即挂上液态玻璃标记，避免先闪一帧不透明底。
-  // 键名与 class 名同 packages/ui/src/custom/liquid-glass-theme；这里是 bundle 之前的内联脚本，不能 import。
-  const syncLiquidGlass = () =>
-    document.documentElement.classList.toggle(
-      "theme-liquid-glass",
-      localStorage.getItem("zcode-custom-liquid-glass") === "1",
-    );
-  syncLiquidGlass();
-  window.addEventListener("storage", (event) => {
-    if (event.key === null || event.key === "zcode-custom-liquid-glass") syncLiquidGlass();
-  });
+  if (ZCODE_CUSTOM_BUILD) initializeLiquidGlassTheme(); // [custom] liquid-glass-theme
 }
 
 const isMacDesktop = navigator.userAgent.includes("Mac");

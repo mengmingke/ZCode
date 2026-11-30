@@ -10,6 +10,7 @@ import {
   readLiquidGlassPreference,
   writeLiquidGlassPreference,
 } from "./liquidGlassTheme.js";
+import { CustomBackgroundRow } from "./CustomBackgroundRow.js";
 
 type MessageId = "label" | "description";
 
@@ -32,7 +33,7 @@ export function LiquidGlassThemeRow({ theme, setTheme }: LiquidGlassThemeRowProp
     readLiquidGlassPreference(window.localStorage),
   );
 
-  // 其他窗口切换开关时，<html> 的 class 由 main.tsx 首帧脚本里的 storage 监听同步，这里只跟住开关显示。
+  // 其他窗口切换开关时，<html> 的 class 由 模块的初始化入口同步，这里只跟住开关显示。
   useEffect(() => {
     const onStorage = () => setPreference(readLiquidGlassPreference(window.localStorage));
     window.addEventListener("storage", onStorage);
@@ -48,17 +49,20 @@ export function LiquidGlassThemeRow({ theme, setTheme }: LiquidGlassThemeRowProp
   };
 
   return (
-    <SettingsRow
-      label={messages.label}
-      description={messages.description}
-      control={
-        <Switch
-          data-testid="liquid-glass-switch"
-          aria-label={messages.label}
-          checked={checked}
-          onCheckedChange={handleCheckedChange}
-        />
-      }
-    />
+    <>
+      <SettingsRow
+        label={messages.label}
+        description={messages.description}
+        control={
+          <Switch
+            data-testid="liquid-glass-switch"
+            aria-label={messages.label}
+            checked={checked}
+            onCheckedChange={handleCheckedChange}
+          />
+        }
+      />
+      <CustomBackgroundRow />
+    </>
   );
 }

@@ -1,7 +1,9 @@
 /* eslint-disable max-lines -- 设置导航意图集中管理 sessionStorage、事件桥接和解析校验，拆分会让一次性意图消费顺序更难保证。 */
 import { logger } from "@/logger.js";
+import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] custom-settings
 
 export type SettingsSectionId =
+  | "custom" // [custom] custom-settings
   | "general"
   | "agentBehavior"
   | "appearance"
@@ -73,6 +75,7 @@ export interface SettingsModelProviderTarget {
 
 function isSettingsSectionId(value: string): value is SettingsSectionId {
   return (
+    (ZCODE_CUSTOM_BUILD && value === "custom") || // [custom] custom-settings
     value === "general" ||
     value === "agentBehavior" ||
     value === "appearance" ||
@@ -102,6 +105,7 @@ function isSettingsSectionId(value: string): value is SettingsSectionId {
 }
 
 export function isSettingsSectionEnabled(section: SettingsSectionId): boolean {
+  if (section === "custom") return ZCODE_CUSTOM_BUILD; // [custom] custom-settings
   return !HIDDEN_SETTINGS_SECTIONS.has(section);
 }
 

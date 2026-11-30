@@ -21,7 +21,6 @@ export interface StatusBarLabels {
 const OVERFLOW_CLASS_NAMES = {
   15: "@max-[15rem]:hidden",
   18: "@max-[18rem]:hidden",
-  21: "@max-[21rem]:hidden",
   24: "@max-[24rem]:hidden",
   27: "@max-[27rem]:hidden",
   30: "@max-[30rem]:hidden",
@@ -61,11 +60,14 @@ function toSegments(model: StatusBarModel, labels: StatusBarLabels): Segment[] {
   }
   if (model.tokensPerSecond !== null) {
     segments.push({
-      hideBelow: 21,
+      hideBelow: null,
       separator: "·",
       content: (
         <>
-          <span className={VALUE_CLASS_NAME}>{formatRate(model.tokensPerSecond)}</span>
+          <span className={VALUE_CLASS_NAME}>
+            {model.rateEstimated ? "≈" : ""}
+            {formatRate(model.tokensPerSecond)}
+          </span>
           {" tok/s"}
         </>
       ),
@@ -75,7 +77,10 @@ function toSegments(model: StatusBarModel, labels: StatusBarLabels): Segment[] {
     segments.push({
       hideBelow: 34,
       separator: "·",
-      content: labeled(`${labels.output} `, formatTokenCount(model.turnOutputTokens)),
+      content: labeled(
+        `${labels.output} `,
+        `${model.outputEstimated ? "≈" : ""}${formatTokenCount(model.turnOutputTokens)}`,
+      ),
     });
   }
   if (model.rounds > 0) {

@@ -7,7 +7,7 @@
 - 只读。只调用 `store.subscribe` / `store.getState()` 与 `zcodeAgentService.onDynamicModelRequestMetrics`，不发送命令、不改投影。
 - 精确事实优先：累计与轮输出取自快照，请求完成后取官方请求指标；估算只在没有精确值的空档出现，精确值到达后覆盖。
 - 观测时间一律取渲染层单调时钟，不与协议时间戳相减。
-- 生成中最多每 500 毫秒重渲染一次，不生成时没有定时器。
+- 逐投影采样。常规流式显示每 200 毫秒更新，首样本和终态立即更新。缺少服务商用量时保留可用估算。
 - `StatusBarTracker` 随组件卸载丢弃；切换会话或 `store` 变化时重建。
 
 与官方代码的交集：`SessionPane` 的 `conversationBottomDockContent` 在 `{composerNode}` 之后渲染 `<ModelStatusBar>`，浮窗形态不渲染。

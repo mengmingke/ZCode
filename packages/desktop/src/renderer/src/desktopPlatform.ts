@@ -1,6 +1,7 @@
 import { recordArmsCustomEventForE2E } from "@zcode/ui";
 import {
   DesktopCommandIds,
+  ZCODE_CUSTOM_BUILD, // [custom] desktop-pet-settings
   buildLocalMediaPreviewUrl,
   resolveLocaleFromLanguageTag,
   unwrapRemoteWorkspaceBindResult,
@@ -28,6 +29,7 @@ export function createDesktopPlatform(options: {
         handler,
         crypto.randomUUID(),
       ),
+    ...(ZCODE_CUSTOM_BUILD && window.zcode.petSettings ? { petSettings: window.zcode.petSettings } : {}), // [custom] desktop-pet-settings
     canSelectFilePath: true,
     canOpenLocalFiles: true,
     pluginSandbox: createDesktopPluginSandboxPlatform(),

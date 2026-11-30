@@ -1,8 +1,7 @@
 import type { LiquidGlassThemeRowProps } from "./contract.js";
 
 /**
- * 调用方必须提供的一组属性。在设置 → 外观里紧跟官方主题行：
- * `<LiquidGlassThemeRow theme={theme} setTheme={setTheme} />`，两个值取自同一作用域的主题下拉。
+ * 「设置 → 自定义 → 外观」提供的官方主题值和切换回调。
  */
 export const exampleLiquidGlassThemeRowProps: LiquidGlassThemeRowProps = {
   theme: "zai-dark",

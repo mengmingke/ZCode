@@ -73,16 +73,18 @@ test("本轮：从空行开始观测，首 token 与实时速率先用估算，�
   model = tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(3) }] }), 13_200);
   assert.equal(model.ttftMs, 3200);
 
-  // 不足 1 秒的样本不出速率。
-  model = tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(103) }] }), 14_100);
+  // 不足 200 毫秒的样本不出实时速率。
+  model = tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(103) }] }), 13_300);
   assert.equal(model.tokensPerSecond, null);
 
-  model = tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(203) }] }), 15_200);
-  assert.equal(model.tokensPerSecond, 100);
+  model = tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(203) }] }), 13_400);
+  assert.equal(model.tokensPerSecond, 1000);
+  assert.equal(model.rateEstimated, true);
   assert.equal(model.turnOutputTokens, 203);
 
   // 官方请求指标到达：首内容 3.0 秒，生成 3.2 秒。
   tracker.recordRequest({
+    requestId: "request-1",
     turnId: "t1",
     outputTokens: 203,
     timeToFirstContentMs: 3000,
@@ -98,6 +100,7 @@ test("本轮：从空行开始观测，首 token 与实时速率先用估算，�
   assert.equal(model.running, false);
   assert.equal(model.ttftMs, 3000);
   assert.equal(model.tokensPerSecond, (203 * 1000) / 3200);
+  assert.equal(model.rateEstimated, false);
   assert.equal(model.turnOutputTokens, 203);
 });
 
@@ -108,7 +111,12 @@ test("中途接手正在生成的会话：不估算首 token，拿到请求指�
   assert.equal(model.ttftMs, null);
   assert.equal(model.turnOutputTokens, 100);
 
-  tracker.recordRequest({ turnId: "t1", outputTokens: 300, timeToFirstContentMs: 2100 });
+  tracker.recordRequest({
+    requestId: "request-2",
+    turnId: "t1",
+    outputTokens: 300,
+    timeToFirstContentMs: 2100,
+  });
   model = tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(200) }] }), 51_500);
   assert.equal(model.ttftMs, 2100);
 });
@@ -141,6 +149,21 @@ test("一次到达的大量文本按回放处理：不计入速率，窗口从�
   assert.equal(model.turnOutputTokens, 2202);
 });
 
+test("新的模型响应从零开始采样，工具等待不拉低速率", () => {
+  const tracker = new StatusBarTracker();
+  tracker.update(facts(), 0);
+  const first = { rowId: 1, responseId: "first", text: ascii(10) };
+  tracker.update(facts({ streamRows: [first] }), 100);
+  first.text = ascii(30);
+  assert.equal(tracker.update(facts({ streamRows: [first] }), 300).tokensPerSecond, 100);
+  const next = { rowId: 2, responseId: "next", text: ascii(20) };
+  assert.equal(tracker.update(facts({ streamRows: [first, next] }), 1250).tokensPerSecond, 100);
+  next.text = ascii(70);
+  const model = tracker.update(facts({ streamRows: [first, next] }), 1500);
+  assert.equal(model.tokensPerSecond, 200);
+  assert.equal(model.turnOutputTokens, 100);
+});
+
 test("同一轮重新运行时清空上一轮的估算", () => {
   const tracker = new StatusBarTracker();
   tracker.update(facts(), 0);
@@ -163,6 +186,7 @@ test("换到新一轮后，上一轮的精确值不带过来；别的轮的请�
   const tracker = new StatusBarTracker();
   tracker.update(facts(), 0);
   tracker.recordRequest({
+    requestId: "request-3",
     turnId: "t1",
     outputTokens: 500,
     timeToFirstContentMs: 900,
@@ -171,6 +195,7 @@ test("换到新一轮后，上一轮的精确值不带过来；别的轮的请�
   tracker.update(facts({ turn: { ...doneTurn, outputTokens: 500 } }), 1000);
 
   tracker.recordRequest({
+    requestId: "request-4",
     turnId: "t2",
     outputTokens: 999,
     timeToFirstContentMs: 1,
@@ -190,7 +215,7 @@ test("请求指标缺少首内容时间时不伪造速率，保留最后一次�
   tracker.update(facts(), 0);
   tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(1) }] }), 1000);
   tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(101) }] }), 2000);
-  tracker.recordRequest({ turnId: "t1", outputTokens: 101 });
+  tracker.recordRequest({ requestId: "request-5", turnId: "t1", outputTokens: 101 });
   const model = tracker.update(
     facts({
       turn: { ...doneTurn, outputTokens: 101 },
@@ -199,6 +224,62 @@ test("请求指标缺少首内容时间时不伪造速率，保留最后一次�
     3000,
   );
   assert.equal(model.tokensPerSecond, 100);
+});
+
+test("兼容 API 没有 usage：短流式回复收尾保留输出与速率估算", () => {
+  const tracker = new StatusBarTracker();
+  tracker.update(facts(), 0);
+  tracker.update(facts({ streamRows: [{ rowId: 1, text: ascii(5) }] }), 100);
+  const streamRows = [{ rowId: 1, text: ascii(15) }];
+  const live = tracker.update(facts({ streamRows }), 200);
+  assert.equal(live.tokensPerSecond, null);
+  tracker.recordRequest({
+    requestId: "without-usage",
+    turnId: "t1",
+    durationMs: 230,
+    timeToFirstContentMs: 100,
+  });
+  const finished = tracker.update(
+    facts({ turn: { ...doneTurn, outputTokens: 0 }, streamRows }),
+    230,
+  );
+  assert.equal(finished.tokensPerSecond, 100);
+  assert.equal(finished.rateEstimated, true);
+  assert.equal(finished.turnOutputTokens, 15);
+  assert.equal(finished.outputEstimated, true);
+  tracker.recordRequest({
+    requestId: "with-usage",
+    turnId: "t1",
+    durationMs: 160,
+    timeToFirstContentMs: 60,
+    outputTokens: 10,
+  });
+  const mixed = tracker.update(facts({ turn: { ...doneTurn, outputTokens: 10 }, streamRows }), 240);
+  assert.equal(mixed.turnOutputTokens, 25);
+  assert.equal(mixed.outputEstimated, true);
+});
+
+test("单批回复没有可信跨度时不猜速度；精确指标到达立即补齐且按请求去重", () => {
+  const tracker = new StatusBarTracker();
+  tracker.update(facts(), 0);
+  const streamRows = [{ rowId: 1, text: ascii(12) }];
+  const finalFacts = facts({ turn: doneTurn, streamRows });
+  const observed = tracker.update(finalFacts, 120);
+  assert.equal(observed.tokensPerSecond, null);
+  assert.equal(observed.turnOutputTokens, 12);
+  const fact = {
+    requestId: "one-batch",
+    turnId: "t1",
+    outputTokens: 10,
+    durationMs: 150,
+    timeToFirstContentMs: 50,
+  };
+  tracker.recordRequest(fact);
+  tracker.recordRequest(fact);
+  const confirmed = tracker.update(finalFacts, 140);
+  assert.equal(confirmed.tokensPerSecond, 100);
+  assert.equal(confirmed.turnOutputTokens, 10);
+  assert.equal(confirmed.outputEstimated, false);
 });
 
 test("会话累计：0 或缺失显示为空；没有轮次时整体不显示", () => {
@@ -270,7 +351,6 @@ test("视图：与参考形态一致，左组本轮、右组会话累计", () =>
   // 容器查询用的工具类必须是完整字面量，Tailwind 才会生成。
   for (const literal of [
     "@max-[27rem]:hidden",
-    "@max-[21rem]:hidden",
     "@max-[34rem]:hidden",
     "@max-[15rem]:hidden",
     "@max-[18rem]:hidden",
@@ -293,14 +373,22 @@ test("视图：分隔符跟着左侧相邻段一起隐藏，不会悬空", () =>
     html,
     /class="text-foreground-subtlest @max-\[27rem\]:hidden">·<\/span><span class="tabular-nums text-foreground">110</,
   );
-  // out 的分隔符跟着 tok/s（21rem）。
-  assert.match(html, /class="text-foreground-subtlest @max-\[21rem\]:hidden">·<\/span>out /);
-  // 跨组的竖线看左组里最容易显示的一段（tok/s，21rem）。
-  assert.match(html, /class="text-foreground-subtlest @max-\[21rem\]:hidden">│<\/span>第 3 轮</);
+  // out 的分隔符跟着 tok/s（始终显示）。
+  assert.match(html, /class="text-foreground-subtlest">·<\/span>out /);
+  // 跨组的竖线看左组里最容易显示的一段（tok/s，始终显示）。
+  assert.match(html, /class="text-foreground-subtlest">│<\/span>第 3 轮</);
 
   // 左组只剩 out 时，跨组的竖线跟着 out（34rem）一起隐藏。
   const onlyOut = render({ ...FULL_MODEL, ttftMs: null, tokensPerSecond: null });
   assert.match(onlyOut, /class="text-foreground-subtlest @max-\[34rem\]:hidden">│<\/span>第 3 轮</);
+});
+
+test("视图：估算速率和输出明确标注", () => {
+  assert.ok(
+    textOf(render({ ...FULL_MODEL, rateEstimated: true, outputEstimated: true })).includes(
+      "≈110 tok/s·out ≈2.1k",
+    ),
+  );
 });
 
 test("视图：没有事实的项不出现，也不留下分隔符", () => {

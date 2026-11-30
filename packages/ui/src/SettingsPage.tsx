@@ -144,6 +144,8 @@ import { useSourceServerManagementSnapshot } from "@/hooks/useSourceServerManage
 import { useOptionalRemoteWorkspaceController } from "@/remote/useRemoteWorkspaceController.js";
 import { AppearanceSectionContent } from "./settingsCodePreview.js";
 import type { SettingsSectionId } from "@/lib/settingsNavigation.js";
+import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] custom-settings
+import { CustomSettingsSection, customSettingsTitle } from "@/custom/custom-settings/index.js"; // [custom] custom-settings
 import { requestPluginStoreOpen } from "@/lib/pluginStoreNavigation.js";
 import {
   runUserAction,
@@ -342,7 +344,7 @@ export function SettingsPage({
   onLogout?: () => void;
   user?: UserInfo | null;
 }) {
-  const { intl, localePreference, setLocalePreference } = useZCodeIntl();
+  const { intl, locale, localePreference, setLocalePreference } = useZCodeIntl(); // [custom] custom-settings
   const { settingsSectionGroups, settingsSections } = useMemo(
     () =>
       createSettingsPageConfig({
@@ -1504,9 +1506,15 @@ export function SettingsPage({
     return null;
   }
 
-  const activeSectionLabel = intl.formatMessage({
-    id: activeSectionMeta.contentTitleId ?? activeSectionMeta.titleId,
-  });
+  // [custom] custom-settings
+  const sectionLabel = (id: SettingsSectionId, messageId: string) =>
+    ZCODE_CUSTOM_BUILD && id === "custom"
+      ? customSettingsTitle(locale)
+      : intl.formatMessage({ id: messageId });
+  const activeSectionLabel = sectionLabel(
+    activeSection,
+    activeSectionMeta.contentTitleId ?? activeSectionMeta.titleId,
+  );
   const settingsBreadcrumbSectionLabel =
     activeSection === "plugin" && pluginNavigationOrigin === "plugin-store"
       ? intl.formatMessage({ id: "workspace.openPluginsSettings" })
@@ -1659,7 +1667,7 @@ export function SettingsPage({
                           .filter(({ id }) => isSettingsSectionAvailable(id, Boolean(isDesktop)))
                           .map(({ id, icon: Icon, titleId }) => {
                             const isActive = activeSection === id;
-                            const label = intl.formatMessage({ id: titleId });
+                            const label = sectionLabel(id, titleId); // [custom] custom-settings
 
                             return (
                               <SettingsSidebarButton
@@ -2074,6 +2082,8 @@ export function SettingsPage({
                                 })}
                               </p>
                             )
+                          ) : /* [custom] custom-settings */ ZCODE_CUSTOM_BUILD && activeSection === "custom" ? (
+                            <CustomSettingsSection theme={theme} setTheme={handleFooterThemeChange} />
                           ) : activeSection === "appearance" ? (
                             <AppearanceSectionContent
                               isMacDesktop={Boolean(isDesktop && isMacDesktop)}
