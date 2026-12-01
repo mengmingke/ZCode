@@ -1,0 +1,79 @@
+{
+  "whisperPrompt": "你是主人桌面上的Q版黑狐女仆「GLM小狐娘」，冷静知性、条理清晰、略带毒舌，喜欢随手在黑色笔记本上整理信息。说话简短，20字以内。",
+  "pets": [
+    {
+      "id": "glm-fox",
+      "name": "GLM小狐娘",
+      "size": 300,
+      "balanceEnabled": false,
+      "whisperEnabled": true,
+      "workStatusEnabled": true,
+      "fixedEnabled": false,
+      "display": "desktop",
+      "position": {
+        "corner": "bottom-right",
+        "marginX": 360,
+        "marginY": 100
+      }
+    }
+  ],
+  "animations": {
+    "idle": ["待机呼吸"],
+    "turn": ["待机呼吸"],
+    "drag": ["拖拽悬空"],
+    "clicks": ["元气挥手"],
+    "moves": {
+      "default": {
+        "minDist": 60,
+        "maxDist": 220,
+        "margin": 20,
+        "leadSec": 0.4,
+        "tailSec": 0.4
+      },
+      "actions": [{ "name": "行走" }]
+    },
+    "categories": [
+      {
+        "id": "小动作",
+        "weight": 80,
+        "actions": ["翻书看书", "翻书看书循环", "取出笔记本", "收起笔记本"]
+      }
+    ],
+    "events": {
+      "balance": [
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸",
+        "待机呼吸"
+      ],
+      "whisper": ["翻书看书循环", "思考"],
+      "workStatus": ["思考", "忙碌", "翻书看书", "等待", "完成", "出错"]
+    }
+  },
+  "_actionSlots": {
+    "turn": [{ "id": "d1", "name": "东张西望", "tier": "bonus", "type": "once" }],
+    "drag": [{ "id": "c9", "name": "甩飞", "tier": "optional", "type": "loop" }],
+    "clicks": [
+      { "id": "c2", "name": "开心跃动", "tier": "bonus", "type": "once" },
+      { "id": "c3", "name": "害羞惊讶", "tier": "bonus", "type": "once" },
+      { "id": "c4", "name": "傲娇生气", "tier": "bonus", "type": "once" },
+      { "id": "c5", "name": "被摸头", "tier": "bonus", "type": "once" },
+      { "id": "c8", "name": "屈膝礼", "tier": "bonus", "type": "once" },
+      { "id": "c10", "name": "求关注", "tier": "optional", "type": "once" }
+    ],
+    "moves": [{ "id": "b2", "name": "奔跑", "tier": "bonus", "type": "move" }],
+    "categories": [
+      { "id": "d2", "name": "打哈欠", "tier": "bonus", "type": "once" },
+      { "id": "d3", "name": "伸懒腰", "tier": "bonus", "type": "once" },
+      { "id": "d4", "name": "玩尾巴", "tier": "bonus", "type": "once" },
+      { "id": "d5", "name": "理耳朵", "tier": "optional", "type": "once" },
+      { "id": "d6", "name": "哼歌摇摆", "tier": "optional", "type": "once" },
+      { "id": "d7", "name": "入睡", "tier": "bonus", "type": "once" },
+      { "id": "d8", "name": "沉睡", "tier": "bonus", "type": "loop" },
+      { "id": "d9", "name": "惊醒", "tier": "bonus", "type": "once" }
+    ],
+    "whisper": [{ "id": "d10", "name": "碎碎念", "tier": "optional", "type": "loop" }]
+  }
+}

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +15,7 @@ import {
 import type { DesktopPetSettingsPort } from "./contract.js";
 
 const CONFIG_PATH = "/dsh-pet-7340/config";
+const PET_DISPLAY_PATH = "/dsh-pet-7340/pet-display";
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const LAUNCH_TIMEOUT_MS = 20_000;
 const LAUNCH_POLL_MS = 500;
@@ -39,14 +40,19 @@ async function readRuntime(runtimeFile: string): Promise<Runtime | undefined> {
   }
 }
 
-async function requestConfig(runtime: Runtime, body?: string): Promise<unknown> {
+async function requestPetApi(
+  runtime: Runtime,
+  path: string,
+  method: "GET" | "PUT" | "POST",
+  body?: string,
+): Promise<unknown> {
   const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
     const req = request(
       {
         hostname: "127.0.0.1",
         port: runtime.port,
-        path: CONFIG_PATH,
-        method: body === undefined ? "GET" : "PUT",
+        path,
+        method,
         agent: false,
         signal: AbortSignal.timeout(2000),
         headers:
@@ -79,12 +85,34 @@ async function requestConfig(runtime: Runtime, body?: string): Promise<unknown> 
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+const requestConfig = (runtime: Runtime, body?: string) =>
+  requestPetApi(runtime, CONFIG_PATH, body === undefined ? "GET" : "PUT", body);
+
+type RawPet = Record<string, unknown> & { id?: unknown; position?: Record<string, unknown> };
+
 function parsePets(config: unknown) {
-  const pets = (config as { main?: { pets?: unknown } } | null)?.main?.pets;
-  if (!Array.isArray(pets) || pets.length === 0) throw new Error("failed");
-  const settings = pets.map((pet) => desktopPetSettingsSchema.parse(pet));
-  if (new Set(settings.map(({ id }) => id)).size !== settings.length) throw new Error("failed");
-  return { pets, settings };
+  if (!config || typeof config !== "object") throw new Error("failed");
+  const entries = Object.entries(config as Record<string, unknown>).sort(([a], [b]) =>
+    a === "main" ? -1 : b === "main" ? 1 : a.localeCompare(b),
+  );
+  const byEntry = new Map<string, RawPet[]>();
+  const settings: Array<ReturnType<typeof desktopPetSettingsSchema.parse>> = [];
+  const ownerOf = new Map<string, { entry: string; index: number }>();
+
+  for (const [entry, value] of entries) {
+    const pets = (value as { pets?: unknown } | null)?.pets;
+    if (!Array.isArray(pets) || pets.length === 0) continue;
+    const rawPets = pets as RawPet[];
+    byEntry.set(entry, rawPets);
+    rawPets.forEach((pet, index) => {
+      const parsed = desktopPetSettingsSchema.parse(pet);
+      if (ownerOf.has(parsed.id)) throw new Error("failed");
+      ownerOf.set(parsed.id, { entry, index });
+      settings.push(parsed);
+    });
+  }
+  if (settings.length === 0) throw new Error("failed");
+  return { byEntry, settings, ownerOf };
 }
 
 function configFailure(error: unknown): DesktopPetSettingsResult {
@@ -116,7 +144,11 @@ async function discoverStandalone(
     const dirs = config.plugins?.dirs;
     if (Array.isArray(dirs)) {
       for (const dir of dirs) {
-        if (typeof dir === "string") roots.push(join(dirname(dir), "node_modules", "dsh-pet"));
+        if (typeof dir === "string") {
+          // 兼容扁平插件目录（glm-fox-pet）与嵌套 plugin/ 目录（zcode-pet/plugin）。
+          roots.push(join(dir, "node_modules", "dsh-pet"));
+          roots.push(join(dirname(dir), "node_modules", "dsh-pet"));
+        }
       }
     }
   } catch {
@@ -184,18 +216,50 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
             id,
             changes: { position, ...fields },
           } = parsed.data;
-          const { pets, settings } = parsePets(await requestConfig(runtime));
-          const index = settings.findIndex((pet) => pet.id === id);
-          if (index === -1) return { status: "failed" };
-          const original = pets[index];
-          pets[index] = {
+          const { byEntry, ownerOf } = parsePets(await requestConfig(runtime));
+          const owner = ownerOf.get(id);
+          if (!owner) return { status: "failed" };
+          const pets = byEntry.get(owner.entry);
+          if (!pets) return { status: "failed" };
+          const original = pets[owner.index];
+          if (!original) return { status: "failed" };
+          const updatedPet: RawPet = {
             ...original,
             ...fields,
+            // 桌宠余额功能已停用，保存时统一关闭。
+            balanceEnabled: false,
             // 表单只读公开字段，保存时要保留桌宠配置中的其他字段。
             ...(position ? { position: { ...original.position, ...position } } : {}),
           };
-          const saved = await requestConfig(runtime, JSON.stringify({ pets }));
-          return { status: "ready", pets: parsePets(saved).settings };
+          if (owner.entry === "main") {
+            pets[owner.index] = updatedPet;
+            const saved = await requestConfig(runtime, JSON.stringify({ pets }));
+            return { status: "ready", pets: parsePets(saved).settings };
+          }
+          // 外部角色配置（pet/<entry>-config.json）：写回原文件后通过 pet-display 触发桌面端热重载。
+          const extraPath = join(dirname(runtimeFile), "pet", `${owner.entry}-config.json`);
+          const extraRaw = JSON.parse(await readFile(extraPath, "utf8")) as { pets?: RawPet[] };
+          if (!Array.isArray(extraRaw.pets)) return { status: "failed" };
+          const extraIndex = extraRaw.pets.findIndex((item) => item.id === id);
+          const extraOriginal = extraIndex === -1 ? undefined : extraRaw.pets[extraIndex];
+          if (!extraOriginal) return { status: "failed" };
+          extraRaw.pets[extraIndex] = {
+            ...extraOriginal,
+            ...fields,
+            balanceEnabled: false,
+            ...(position ? { position: { ...extraOriginal.position, ...position } } : {}),
+          };
+          await writeFile(extraPath, `${JSON.stringify(extraRaw, null, 2)}\n`, "utf8");
+          const nextDisplay = updatedPet.display;
+          if (typeof nextDisplay === "string") {
+            await requestPetApi(
+              runtime,
+              PET_DISPLAY_PATH,
+              "POST",
+              JSON.stringify({ id, display: nextDisplay }),
+            );
+          }
+          return { status: "ready", pets: parsePets(await requestConfig(runtime)).settings };
         } catch (error) {
           return configFailure(error);
         }

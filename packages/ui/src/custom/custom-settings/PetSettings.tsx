@@ -140,7 +140,9 @@ export function PetSettings({ messages }: { messages: Messages }) {
 
   const pet =
     result?.status === "ready"
-      ? (result.pets.find(({ id }) => id === selectedId) ?? result.pets[0])
+      ? (result.pets.find(({ id }) => id === selectedId) ??
+        result.pets.find(({ display }) => display !== "none") ??
+        result.pets[0])
       : undefined;
   if (result?.status !== "ready" || !petSettings || !pet) {
     const status = result?.status;

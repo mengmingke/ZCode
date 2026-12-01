@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,3 +83,56 @@ test("桌宠未运行且找不到适配器时，启动返回 failed", async (t) 
   const bridge = createDesktopPetSettings(runtimeFile);
   assert.deepEqual(await bridge.launch(), { status: "failed" });
 });
+
+test("支持读取并更新外部角色配置（如 glm-fox），同时关闭余额功能", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "zcode-pet-extra-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const runtimeFile = join(dir, "standalone-runtime.json");
+  const petDir = join(dir, "pet");
+  await mkdir(petDir, { recursive: true });
+  const fox = { ...pet, id: "glm-fox", name: "GLM小狐娘", display: "none", balanceEnabled: true };
+  const extraFile = join(petDir, "glm-fox-config.json");
+  await writeFile(extraFile, JSON.stringify({ pets: [fox] }, null, 2));
+
+  const token = "t".repeat(43);
+  const config = { main: { pets: [pet] }, "glm-fox": { pets: [fox] } };
+  const displayCalls = [];
+  const server = createServer(async (req, res) => {
+    if (req.url === "/dsh-pet-7340/config" && req.method === "GET") {
+      return res.end(JSON.stringify(config));
+    }
+    if (req.url === "/dsh-pet-7340/pet-display" && req.method === "POST") {
+      if (req.headers["x-dsh-pet-token"] !== token) return res.writeHead(403).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      displayCalls.push(body);
+      config["glm-fox"].pets[0] = { ...config["glm-fox"].pets[0], display: body.display };
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    return res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await writeFile(runtimeFile, JSON.stringify({ port: server.address().port, token }));
+
+  const bridge = createDesktopPetSettings(runtimeFile);
+  const initial = await bridge.read();
+  assert.equal(initial.status, "ready");
+  assert.deepEqual(
+    initial.pets.map(({ id }) => id),
+    ["main", "glm-fox"],
+  );
+
+  const updated = await bridge.update({
+    id: "glm-fox",
+    changes: { display: "desktop", size: 320 },
+  });
+  assert.equal(updated.status, "ready");
+  assert.deepEqual(displayCalls, [{ id: "glm-fox", display: "desktop" }]);
+  const savedExtra = JSON.parse(await readFile(extraFile, "utf8"));
+  assert.equal(savedExtra.pets[0].display, "desktop");
+  assert.equal(savedExtra.pets[0].size, 320);
+  assert.equal(savedExtra.pets[0].balanceEnabled, false);
+});
+
