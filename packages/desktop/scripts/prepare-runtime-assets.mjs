@@ -31,6 +31,8 @@ const shouldPrepareMacosWindowBounds = target.os === "darwin";
 // 运行时由 app 的 Electron Node runtime 执行。Source Server 资源由独立 stage:remote-assets 入口负责。
 const localRuntimeScripts = [
   "prepare:agent-bundle",
+  // 内置桌宠运行时（dsh-pet host + GLM 小狐娘素材），跨平台桌面专属。
+  "prepare:pet-runtime",
   ...(target.os === "win32" ? ["prepare:windows-runtime-host"] : []),
   ...(shouldPrepareWindowsCuaHelper ? ["prepare:windows-cua-helper"] : []),
   ...(nativeSearchReleasePlan.enabled ? ["prepare:native-search"] : []),

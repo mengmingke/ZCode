@@ -30,6 +30,10 @@ const en = {
   web: "Web",
   both: "Desktop and web",
   none: "Hidden",
+  maidHint:
+    "GLM Fox Girl is built in. The blue-haired maid is optional: install its asset pack yourself to enable it (see the custom pet docs).",
+  maidGuideBtn: "Open install guide",
+  maidConfigDirBtn: "Open config folder",
 };
 
 const zh: typeof en = {
@@ -64,6 +68,10 @@ const zh: typeof en = {
   web: "网页",
   both: "桌面和网页",
   none: "隐藏",
+  maidHint:
+    "GLM 小狐娘为内置角色。蓝毛小女仆为备选：需自行安装其素材包后方可启用（详见自定义桌宠文档）。",
+  maidGuideBtn: "打开安装指引",
+  maidConfigDirBtn: "打开配置目录",
 };
 
 export function customSettingsMessages(locale: string) {

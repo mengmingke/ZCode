@@ -963,6 +963,18 @@ export default {
       to: `tools/${toolId}`,
       filter: ["**/*"],
     })),
+    {
+      // 内置桌宠运行时（dsh-pet host + GLM 小狐娘素材，由 prepare:pet-runtime 生成）。
+      // 主树与依赖树分开映射：electron-builder 跳过 from 根下的 node_modules（同 cua-helper 先例）。
+      from: `bundled-tools/${targetPlatform.key}/pet-runtime`,
+      to: "tools/pet-runtime",
+      filter: ["**/*", "!node_modules{,/**/*}", "!**/*.map"],
+    },
+    {
+      from: `bundled-tools/${targetPlatform.key}/pet-runtime/node_modules`,
+      to: "tools/pet-runtime/node_modules",
+      filter: ["**/*", "!**/*.map"],
+    },
   ],
   // pnpm 依赖图不完整时禁止仅记录警告并继续生成安装包；afterPack 只能补齐可解析依赖，
   // collector 已确认缺失的生产依赖必须在打包阶段停止。

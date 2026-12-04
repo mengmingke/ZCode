@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { homedir } from "node:os";
@@ -233,6 +233,13 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
           };
           if (owner.entry === "main") {
             pets[owner.index] = updatedPet;
+            // 角色显示排他：显式把某只设为可见时其余主配置宠物隐藏，避免两只同时出现。
+            if (typeof fields.display === "string" && fields.display !== "none") {
+              for (let i = 0; i < pets.length; i++) {
+                const other = pets[i];
+                if (i !== owner.index && other) pets[i] = { ...other, display: "none" };
+              }
+            }
             const saved = await requestConfig(runtime, JSON.stringify({ pets }));
             return { status: "ready", pets: parsePets(saved).settings };
           }
@@ -258,6 +265,14 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
               "POST",
               JSON.stringify({ id, display: nextDisplay }),
             );
+            // 外部角色显式设为可见时隐藏主配置宠物，保证同一时间只显示选中的一只。
+            if (typeof fields.display === "string" && fields.display !== "none") {
+              const mainPets = byEntry.get("main");
+              if (mainPets?.length) {
+                const hidden = mainPets.map((p) => ({ ...p, display: "none" }));
+                await requestConfig(runtime, JSON.stringify({ pets: hidden }));
+              }
+            }
           }
           return { status: "ready", pets: parsePets(await requestConfig(runtime)).settings };
         } catch (error) {
@@ -266,6 +281,26 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
       });
       pendingWrite = result;
       return result;
+    },
+    async openMaidGuide() {
+      // 懒加载 electron：本模块在 node 回归测试中被导入，顶层 value-import 会破坏测试。
+      const { shell } = await import("electron");
+      // 随包发布的指引优先；开发态回落仓库 docs。
+      const candidates = [
+        join(process.resourcesPath ?? "", "tools", "pet-runtime", "maid-guide.md"),
+        join(process.cwd(), "docs", "custom", "pet-maid-install.md"),
+      ];
+      const guide = candidates.find((p) => existsSync(p));
+      if (!guide) return { success: false, error: "maid guide not found" };
+      const error = await shell.openPath(guide);
+      return { success: error === "", error: error || undefined };
+    },
+    async openConfigDir() {
+      const { shell } = await import("electron");
+      const dir = dirname(runtimeFile);
+      mkdirSync(dir, { recursive: true });
+      const error = await shell.openPath(dir);
+      return { success: error === "", error: error || undefined };
     },
   };
 }
@@ -285,5 +320,11 @@ export function registerDesktopPetSettingsIpc(
   );
   ipc.handle(DesktopPetSettingsChannels.Launch, (event) =>
     isAppFrame(event) ? settings.launch() : { status: "failed" },
+  );
+  ipc.handle(DesktopPetSettingsChannels.OpenMaidGuide, (event) =>
+    isAppFrame(event) ? settings.openMaidGuide() : { success: false },
+  );
+  ipc.handle(DesktopPetSettingsChannels.OpenConfigDir, (event) =>
+    isAppFrame(event) ? settings.openConfigDir() : { success: false },
   );
 }

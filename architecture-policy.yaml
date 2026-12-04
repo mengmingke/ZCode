@@ -2067,6 +2067,17 @@ modules:
       - packages/desktop/src/custom/pet-settings/index.ts
       - packages/desktop/src/custom/pet-settings/contract.ts
     layers: {adapters: .}
+  # [custom] pet-overlay
+  - id: pet-overlay
+    roots: [packages/desktop/src/custom/pet-overlay]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - packages/desktop/src/custom/pet-overlay/index.ts
+      - packages/desktop/src/custom/pet-overlay/contract.ts
+      - packages/desktop/src/custom/pet-overlay/hook-registration.ts
+      - packages/desktop/src/custom/pet-overlay/fox-config.ts
+    layers: {adapters: .}
   # [custom] custom-settings
   - id: custom-settings
     roots: [packages/ui/src/custom/custom-settings]
@@ -2076,6 +2087,24 @@ modules:
       - packages/ui/src/custom/custom-settings/index.ts
       - packages/ui/src/custom/custom-settings/contract.ts
     layers: {ui: .}
+  # [custom] composer-git-branch
+  - id: composer-git-branch
+    roots: [packages/ui/src/custom/composer-git-branch]
+    managed: true
+    requires: [rpc, shared, ui]
+    publicEntrypoints:
+      - packages/ui/src/custom/composer-git-branch/index.ts
+      - packages/ui/src/custom/composer-git-branch/contract.ts
+    layers: {ui: .}
+  # [custom] windows-git-discovery
+  - id: windows-git-discovery
+    roots: [packages/desktop/src/custom/windows-git-discovery]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - packages/desktop/src/custom/windows-git-discovery/index.ts
+      - packages/desktop/src/custom/windows-git-discovery/contract.ts
+    layers: {adapters: .}
 
 global:
   # 临时时间戳（2026-09-10）：unmanaged-new-file 只约束此日期之后首次入库的文件。

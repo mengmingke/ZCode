@@ -293,6 +293,8 @@ contextBridge.exposeInMainWorld("zcode", {
       read: () => ipcRenderer.invoke(DesktopPetSettingsChannels.Read),
       update: (input) => ipcRenderer.invoke(DesktopPetSettingsChannels.Update, input),
       launch: () => ipcRenderer.invoke(DesktopPetSettingsChannels.Launch),
+      openMaidGuide: () => ipcRenderer.invoke(DesktopPetSettingsChannels.OpenMaidGuide),
+      openConfigDir: () => ipcRenderer.invoke(DesktopPetSettingsChannels.OpenConfigDir),
     } satisfies DesktopPetSettingsPort,
   } : {}),
   executePreinstalledToolsCommand: async (command: PreinstalledToolsCommand): Promise<void> => {

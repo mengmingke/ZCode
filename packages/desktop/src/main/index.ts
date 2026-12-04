@@ -249,6 +249,15 @@ import {
 import { createWebRemoteControlSharedHostAttachments } from "./webRemoteControlSharedHostAttachments.js";
 import { createDesktopHelpConfigReader } from "./desktopHelpConfig.js";
 import { registerPlatformIpcHandlers } from "./desktopMainIpcPlatform.js";
+import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] pet-overlay
+import {
+  createPetOverlay,
+  petHome,
+  registerPetOverlayIpc,
+  registerPetOverlayProtocol,
+  type PetOverlayController,
+} from "../custom/pet-overlay/index.js"; // [custom] pet-overlay
+import { ensureWindowsGitBinaryEnv } from "../custom/windows-git-discovery/index.js"; // [custom] windows-git-discovery
 import { createExecutableFileOpenConfirmer } from "@desktop/main/file-open-apps/index.js";
 import { registerAppControlNavigationIpc } from "#src/app-control-navigation/main.js";
 import {
@@ -1367,6 +1376,7 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
   }
 
   markForceQuit(reason);
+  await petOverlayController?.stop(); // [custom] pet-overlay
   windowsCuaOperationIndicator.dispose();
   browserScreenshotSurfaceCoordinator.dispose();
   // Bug 根因：资源样本改为 5 分钟窗口后，退出仍直接 stop 会清空未满窗口的数据。
@@ -2322,9 +2332,29 @@ app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
   }
 });
 
+// [custom] pet-overlay：bridge 特权 scheme 必须在 app ready 前注册；controller 句柄供退出关停。
+let petOverlayController: PetOverlayController | undefined;
+if (ZCODE_CUSTOM_BUILD) {
+  registerPetOverlayProtocol();
+  // 内置 host 寻址：DSH_HOME 经 buildHostProcessEnv→Host→CLI→hook 环境链喂工作状态，
+  // pet-settings 注册（ready 后）也按它读运行文件。userData 已在上方 setName/setPath 定型。
+  process.env.DSH_HOME = petHome();
+}
+
 app.whenReady().then(async () => {
   markMainLaunchAppReady();
   installRequestSecurityDiagnostics(session.defaultSession.webRequest, logger);
+  // [custom] pet-overlay：部署内置 fox 素材 → 拉起 host 子进程 → 建透明 overlay 窗。
+  if (ZCODE_CUSTOM_BUILD) {
+    // [custom] windows-git-discovery：在任何 Host 拉起前补齐非 C 盘 Git 路径，供 Git/Worktree/CLI 继承。
+    const gitDiscovery = await ensureWindowsGitBinaryEnv({ logger });
+    if (gitDiscovery.status === "discovered") {
+      initialRuntimeProcessEnvPreparation = null;
+    }
+    petOverlayController = createPetOverlay(logger);
+    registerPetOverlayIpc(petOverlayController);
+    void petOverlayController.start();
+  }
   installLocalMediaPreviewProtocol(session.defaultSession.protocol, {
     isPathAuthorized: localMediaPreviewPathRegistry.isAuthorized,
   });

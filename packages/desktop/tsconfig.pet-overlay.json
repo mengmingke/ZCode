@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "out/pet-overlay",
+    "rootDir": "src/custom/pet-overlay",
+    "lib": ["es2025", "dom"],
+    "types": ["node", "electron"]
+  },
+  "include": ["src/custom/pet-overlay"],
+  "references": []
+}

@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "out/windows-git-discovery",
+    "rootDir": "src/custom/windows-git-discovery",
+    "lib": ["es2025"],
+    "types": ["node"]
+  },
+  "include": ["src/custom/windows-git-discovery"],
+  "references": []
+}

@@ -774,7 +774,9 @@ async function main() {
   }
 
   if (!skipBuild) {
-    run(pnpmCommand, ["build"], buildEnv);
+    // [custom] pet-overlay 上面已跑过 prepare:runtime-assets，而 `pnpm build` 内部还会再跑一遍（实测重复约 95s），
+    // 这里改走 build:no-runtime-assets；显式 --skip-prepare 时保持原行为（build 内仍会准备运行时资源）。
+    run(pnpmCommand, [skipPrepare ? "build" : "build:no-runtime-assets"], buildEnv);
   }
 
   await runTimedAsync("bundle:electron-builder", () =>

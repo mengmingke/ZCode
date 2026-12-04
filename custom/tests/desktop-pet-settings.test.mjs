@@ -101,6 +101,13 @@ test("支持读取并更新外部角色配置（如 glm-fox），同时关闭余
     if (req.url === "/dsh-pet-7340/config" && req.method === "GET") {
       return res.end(JSON.stringify(config));
     }
+    if (req.url === "/dsh-pet-7340/config" && req.method === "PUT") {
+      if (req.headers["x-dsh-pet-token"] !== token) return res.writeHead(403).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      config.main.pets = JSON.parse(Buffer.concat(chunks).toString("utf8")).pets;
+      return res.end(JSON.stringify(config));
+    }
     if (req.url === "/dsh-pet-7340/pet-display" && req.method === "POST") {
       if (req.headers["x-dsh-pet-token"] !== token) return res.writeHead(403).end();
       const chunks = [];
@@ -134,5 +141,7 @@ test("支持读取并更新外部角色配置（如 glm-fox），同时关闭余
   assert.equal(savedExtra.pets[0].display, "desktop");
   assert.equal(savedExtra.pets[0].size, 320);
   assert.equal(savedExtra.pets[0].balanceEnabled, false);
+  // 角色显示排他：选中 fox 可见后，主配置蓝毛小女仆被隐藏。
+  assert.equal(config.main.pets[0].display, "none");
 });
 

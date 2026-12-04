@@ -1,0 +1,83 @@
+{
+  "description": "glm-fox-pet: 把 ZCode 会话事件同步给本机运行的 dsh-pet 桌宠（独立模式），驱动 GLM 小狐娘 / 蓝毛小女仆跟随工作状态切换动画。",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": ["${ZCODE_PLUGIN_ROOT}/hooks/pet-hook.mjs"],
+            "timeoutMs": 3000,
+            "statusMessage": "桌宠：同步工作状态…"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": ["${ZCODE_PLUGIN_ROOT}/hooks/pet-hook.mjs"],
+            "timeoutMs": 3000,
+            "statusMessage": "桌宠：同步工作状态…"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": ["${ZCODE_PLUGIN_ROOT}/hooks/pet-hook.mjs"],
+            "timeoutMs": 3000,
+            "statusMessage": "桌宠：同步工作状态…"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": ["${ZCODE_PLUGIN_ROOT}/hooks/pet-hook.mjs"],
+            "timeoutMs": 3000,
+            "statusMessage": "桌宠：同步工作状态…"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": ["${ZCODE_PLUGIN_ROOT}/hooks/pet-hook.mjs"],
+            "timeoutMs": 3000,
+            "statusMessage": "桌宠：同步工作状态…"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": ["${ZCODE_PLUGIN_ROOT}/hooks/pet-hook.mjs"],
+            "timeoutMs": 3000,
+            "statusMessage": "桌宠：同步工作状态…"
+          }
+        ]
+      }
+    ]
+  }
+}

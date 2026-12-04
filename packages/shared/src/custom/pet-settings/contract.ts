@@ -47,10 +47,16 @@ export interface DesktopPetSettingsPort {
   read(): Promise<DesktopPetSettingsResult>;
   update(input: DesktopPetUpdate): Promise<DesktopPetSettingsResult>;
   launch(): Promise<DesktopPetLaunchResult>;
+  /** 打开蓝毛小女仆备选安装指引（随包发布的文档）。 */
+  openMaidGuide(): Promise<{ success: boolean; error?: string }>;
+  /** 在文件管理器中打开桌宠配置目录，便于用户安装备选素材。 */
+  openConfigDir(): Promise<{ success: boolean; error?: string }>;
 }
 
 export const DesktopPetSettingsChannels = {
   Read: "zcode:custom:pet-settings:read",
   Update: "zcode:custom:pet-settings:update",
   Launch: "zcode:custom:pet-settings:launch",
+  OpenMaidGuide: "zcode:custom:pet-settings:open-maid-guide",
+  OpenConfigDir: "zcode:custom:pet-settings:open-config-dir",
 } as const;

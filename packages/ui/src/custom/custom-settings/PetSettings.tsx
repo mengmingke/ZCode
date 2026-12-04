@@ -217,6 +217,29 @@ export function PetSettings({ messages }: { messages: Messages }) {
           }}
         />
       )}
+      <SettingsRow
+        label={<span className="text-muted-foreground text-xs">{messages.maidHint}</span>}
+        control={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void petSettings?.openMaidGuide()}
+            >
+              {messages.maidGuideBtn}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void petSettings?.openConfigDir()}
+            >
+              {messages.maidConfigDirBtn}
+            </Button>
+          </>
+        }
+      />
       <form key={`${pet.id}:${formRevision}`} onSubmit={save}>
         {(
           [

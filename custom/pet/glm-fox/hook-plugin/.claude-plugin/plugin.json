@@ -1,0 +1,8 @@
+{
+  "name": "glm-fox-pet-builtin",
+  "version": "0.1.0",
+  "description": "GLM 小狐娘内置桌宠工作状态 hook：与独立插件 hooks 同源，供 ZCode 内置 overlay 形态随包注册（plugins.dirs 内联插件），经 DSH_HOME 指向内置 pet-home 宿主。",
+  "author": {
+    "name": "mmk"
+  }
+}
