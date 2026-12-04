@@ -431,3 +431,60 @@ test("接缝在位：SessionPane 在输入框之后挂载状态栏，浮窗形�
   assert.match(source, /sessionId=\{effectiveSessionId\}/);
   assert.match(source, /store=\{lease\?\.store\}/);
 });
+
+test("速率特效权重：空闲全为 0，各通道随 tok/s 单调平滑渐入并在超载档满载", async () => {
+  const { computeCapsuleFxWeights } = await import(
+    "../../packages/ui/src/custom/model-status-bar/capsuleFx.ts"
+  );
+  const idle = computeCapsuleFxWeights(0);
+  assert.deepEqual(idle, {
+    breathe: 0,
+    glow: 0,
+    shimmer: 0,
+    stars: 0,
+    electric: 0,
+    mixBoost: 0,
+    overload: 0,
+    pixelate: 0,
+    shake: 0,
+  });
+
+  const low = computeCapsuleFxWeights(15);
+  assert.equal(low.breathe, 1);
+  assert.equal(low.shimmer, 0);
+  assert.equal(low.stars, 0);
+
+  const flow = computeCapsuleFxWeights(38);
+  assert.ok(flow.glow > 0.5 && flow.shimmer > 0.5);
+  assert.equal(flow.stars, 0);
+
+  const stars = computeCapsuleFxWeights(64);
+  assert.ok(stars.stars > 0.8);
+  assert.equal(stars.electric, 0);
+
+  const electric = computeCapsuleFxWeights(90);
+  assert.equal(electric.electric, 1);
+  assert.equal(electric.overload, 0);
+
+  const overload = computeCapsuleFxWeights(150);
+  assert.equal(overload.overload, 1);
+  assert.equal(overload.pixelate, 0);
+  assert.equal(overload.shake, 0);
+
+  const pixel = computeCapsuleFxWeights(235);
+  assert.equal(pixel.pixelate, 1);
+  assert.equal(pixel.shake, 0);
+
+  const shake = computeCapsuleFxWeights(335);
+  assert.deepEqual(shake, {
+    breathe: 1,
+    glow: 1,
+    shimmer: 1,
+    stars: 1,
+    electric: 1,
+    mixBoost: 1,
+    overload: 1,
+    pixelate: 1,
+    shake: 1,
+  });
+});

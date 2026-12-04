@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import React, { useEffect, useRef, type ReactNode } from "react";
+import { createCapsuleFxController, type CapsuleFxController } from "./capsuleFx.js";
 import {
   formatHitRate,
   formatLatency,
@@ -144,50 +145,117 @@ function leftEdgeHideBelow(segments: Segment[], index: number): number {
 export function StatusBarView({
   model,
   labels,
+  embedded = false,
 }: {
   model: StatusBarModel;
   labels: StatusBarLabels;
+  embedded?: boolean;
 }) {
+  const shellRef = useRef<HTMLSpanElement | null>(null);
+  const borderLayerRef = useRef<HTMLSpanElement | null>(null);
+  const contentRef = useRef<HTMLSpanElement | null>(null);
+  const innerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const outerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controllerRef = useRef<CapsuleFxController | null>(null);
+
+  const fxSpeed =
+    !model.empty && model.running && model.tokensPerSecond !== null
+      ? Math.max(0, model.tokensPerSecond)
+      : 0;
+
+  useEffect(() => {
+    if (model.empty) return;
+    const shell = shellRef.current;
+    const borderLayer = borderLayerRef.current;
+    const content = contentRef.current;
+    const innerCanvas = innerCanvasRef.current;
+    const outerCanvas = outerCanvasRef.current;
+    if (!shell || !borderLayer || !content || !innerCanvas || !outerCanvas) return;
+
+    const controller = createCapsuleFxController({
+      shell,
+      borderLayer,
+      content,
+      innerCanvas,
+      outerCanvas,
+    });
+    controllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      controllerRef.current = null;
+    };
+  }, [model.empty]);
+
+  useEffect(() => {
+    controllerRef.current?.setSpeed(fxSpeed);
+  }, [fxSpeed]);
+
   if (model.empty) return null;
   const segments = toSegments(model, labels);
   return (
     <div
-      className="@container flex w-full justify-center px-2 pb-2 pt-1"
+      className={
+        embedded
+          ? "@container flex w-full justify-end"
+          : "@container flex w-full justify-center px-2 pb-2 pt-1"
+      }
       data-testid="model-status-bar"
     >
-      <span className="inline-flex h-7 max-w-full items-center gap-1.5 overflow-hidden rounded-full border-[0.5px] border-border bg-card px-3 text-ui-caption text-foreground-subtle backdrop-blur-md">
-        <span
+      <span ref={shellRef} className="relative inline-flex max-w-full rounded-full p-[1px]">
+        <canvas
+          ref={outerCanvasRef}
           aria-hidden="true"
-          className={`size-1.5 shrink-0 rounded-full ${
-            model.running ? "bg-success motion-safe:animate-pulse" : "bg-foreground-subtlest"
-          }`}
+          className="pointer-events-none absolute -inset-4 z-0 h-[calc(100%+2rem)] w-[calc(100%+2rem)]"
         />
-        {segments.map((segment, index) => {
-          const separatorHideBelow = index > 0 ? leftEdgeHideBelow(segments, index) : null;
-          return (
-            <span
-              key={index}
-              className={[
-                "inline-flex items-center gap-1 whitespace-nowrap",
-                overflowClassName(segment.hideBelow),
-              ]
-                .filter(Boolean)
-                .join(" ")}
-            >
-              {index > 0 ? (
+        <span
+          ref={borderLayerRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[1] rounded-[inherit] opacity-0"
+        />
+        <span className="relative z-[2] inline-flex h-7 max-w-full items-center gap-1.5 overflow-hidden rounded-[inherit] border-[0.5px] border-border bg-card px-3 text-ui-caption text-foreground-subtle backdrop-blur-md">
+          <canvas
+            ref={innerCanvasRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0 h-full w-full rounded-[inherit]"
+          />
+          <span
+            aria-hidden="true"
+            className={`relative z-[2] size-1.5 shrink-0 rounded-full ${
+              model.running ? "bg-success motion-safe:animate-pulse" : "bg-foreground-subtlest"
+            }`}
+          />
+          <span
+            ref={contentRef}
+            className="relative z-[2] inline-flex min-w-0 items-center gap-1.5"
+          >
+            {segments.map((segment, index) => {
+              const separatorHideBelow = index > 0 ? leftEdgeHideBelow(segments, index) : null;
+              return (
                 <span
-                  aria-hidden="true"
-                  className={["text-foreground-subtlest", overflowClassName(separatorHideBelow)]
+                  key={index}
+                  className={[
+                    "inline-flex items-center gap-1 whitespace-nowrap",
+                    overflowClassName(segment.hideBelow),
+                  ]
                     .filter(Boolean)
                     .join(" ")}
                 >
-                  {segment.separator}
+                  {index > 0 ? (
+                    <span
+                      aria-hidden="true"
+                      className={["text-foreground-subtlest", overflowClassName(separatorHideBelow)]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {segment.separator}
+                    </span>
+                  ) : null}
+                  {segment.content}
                 </span>
-              ) : null}
-              {segment.content}
-            </span>
-          );
-        })}
+              );
+            })}
+          </span>
+        </span>
       </span>
     </div>
   );

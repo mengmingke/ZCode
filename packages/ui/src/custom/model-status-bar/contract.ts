@@ -9,4 +9,6 @@ export interface ModelStatusBarProps {
   workspacePath: string;
   workspaceIdentity?: string;
   remoteSessionId?: string | null;
+  /** 与左侧底栏组件同行嵌入时为 true：右对齐且不再额外增加外层留白。 */
+  embedded?: boolean;
 }

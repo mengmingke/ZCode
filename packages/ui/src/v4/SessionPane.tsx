@@ -80,6 +80,7 @@ import {
 import { localizeConversationShareUrl } from "@zcode/shared";
 import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] model-status-bar
 import { ModelStatusBar } from "@/custom/model-status-bar/index.js"; // [custom] model-status-bar
+import { ComposerGitBranchDock } from "@/custom/composer-git-branch/index.js"; // [custom] composer-git-branch
 import { resolveConversationSharePublishTtlMs } from "@/conversation-share-interaction/ConversationShareExpiryPicker.js";
 import type {
   ConversationShareAllowedArtifact,
@@ -6623,13 +6624,32 @@ export function SessionPane({
           独立展示时抵消队列衔接输入框的负边距，不改变原命令或数据归属。 */}
       {blockingInteractionId && queueNode ? <div className="pb-7">{queueNode}</div> : null}
       {composerNode}
-      {ZCODE_CUSTOM_BUILD && !isFloatingPresentation ? ( // [custom] model-status-bar
-        <ModelStatusBar
-          sessionId={effectiveSessionId}
-          store={lease?.store}
-          workspacePath={workspacePath}
+      {ZCODE_CUSTOM_BUILD && !isFloatingPresentation ? ( // [custom] model-status-bar, composer-git-branch
+        <ComposerGitBranchDock
+          workspacePath={sessionCwd ?? workspacePath}
           workspaceIdentity={workspaceIdentity}
           remoteSessionId={remoteSessionId}
+          scopeKey={JSON.stringify([workspaceIdentity, sessionId, sessionCwd ?? workspacePath])}
+          gitSummary={gitSummary}
+          dirtyFileCount={gitDirtyFileCount ?? 0}
+          isWorktree={Boolean(sessionWorktreeRoot)}
+          isRunning={isRunning}
+          isDraft={isDraft}
+          hasDraftComposerHeader={Boolean(draftComposerHeader)}
+          isOfficeMode={isOfficeMode}
+          compactForRemoteControl={compactForRemoteControl}
+          visible={telemetryVisible}
+          onRefreshGit={onRefreshGit}
+          renderMetrics={(embedded) => (
+            <ModelStatusBar
+              sessionId={effectiveSessionId}
+              store={lease?.store}
+              workspacePath={workspacePath}
+              workspaceIdentity={workspaceIdentity}
+              remoteSessionId={remoteSessionId}
+              embedded={embedded}
+            />
+          )}
         />
       ) : null}
       {composerEdit.editSession?.conflictPreview ? (

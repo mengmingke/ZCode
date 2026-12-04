@@ -79,6 +79,7 @@ export function ModelStatusBar({
   workspacePath,
   workspaceIdentity,
   remoteSessionId,
+  embedded = false,
 }: ModelStatusBarProps) {
   const { locale } = useZCodeIntl();
   const labels = LABELS[locale] ?? LABELS["en-US"]!;
@@ -171,5 +172,5 @@ export function ModelStatusBar({
       ? observed.model
       : null;
 
-  return model ? <StatusBarView model={model} labels={labels} /> : null;
+  return model ? <StatusBarView model={model} labels={labels} embedded={embedded} /> : null;
 }

@@ -26,6 +26,12 @@ const { createElement } = await import("react");
 const { renderToStaticMarkup } = await import("react-dom/server");
 const { StatusBarView } =
   await import("../../packages/ui/src/custom/model-status-bar/StatusBarView.tsx");
+const { ComposerFooterRowView, ComposerGitBranchTriggerView } =
+  await import("../../packages/ui/src/custom/composer-git-branch/ComposerGitBranchTriggerView.tsx");
+const { resolveComposerGitBranchModel } =
+  await import("../../packages/ui/src/custom/composer-git-branch/logic.ts");
+const { getComposerGitBranchMessages } =
+  await import("../../packages/ui/src/custom/composer-git-branch/messages.ts");
 
 const outDir = path.join(repoRoot, "node_modules", ".cache", "zcode-custom-preview");
 await mkdir(outDir, { recursive: true });
@@ -53,6 +59,7 @@ if (typeof css !== "string") throw new Error("没有产出 CSS，Tailwind 构建
 const requiredRules = [
   ["液态玻璃样式", "html.theme-liquid-glass.dark"],
   ["状态栏容器查询", "@container not (min-width: 27rem)"],
+  ["底栏分支容器查询", "@container composer-footer not (min-width: 30rem)"],
 ];
 const missing = requiredRules.filter(([, rule]) => !css.includes(rule)).map(([name]) => name);
 if (missing.length > 0) throw new Error(`构建出的 CSS 缺少：${missing.join("、")}`);
@@ -79,8 +86,35 @@ const RUNNING = {
   outputTokens: 119_000,
   empty: false,
 };
-const statusBar = (model) =>
-  renderToStaticMarkup(createElement(StatusBarView, { model, labels: LABELS }));
+const GIT_MESSAGES = getComposerGitBranchMessages("zh-CN");
+const footerRow = (
+  model,
+  {
+    branchName = "custom/main",
+    headRefType = "branch",
+    isWorktree = false,
+    isRunning = model.running,
+    dirtyFileCount = 0,
+  } = {},
+) => {
+  const gitModel = resolveComposerGitBranchModel({
+    gitSummary: { branchName, headRefType, ahead: 1, behind: 0 },
+    dirtyFileCount,
+    isWorktree,
+    isRunning,
+    messages: GIT_MESSAGES,
+  });
+  return renderToStaticMarkup(
+    createElement(ComposerFooterRowView, {
+      left: createElement(ComposerGitBranchTriggerView, {
+        model: gitModel,
+        messages: GIT_MESSAGES,
+      }),
+      right: createElement(StatusBarView, { model, labels: LABELS, embedded: true }),
+    }),
+  );
+};
+const statusBar = (model) => footerRow(model);
 
 // 3. 仿照官方组件类名的页面骨架：侧栏、对话区、消息、输入卡片、浮层。
 const COMPOSER_CARD =
