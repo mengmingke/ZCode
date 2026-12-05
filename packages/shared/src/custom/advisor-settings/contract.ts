@@ -22,6 +22,16 @@ export const advisorDeepTierSchema = advisorTierSchema.extend({
 });
 
 /**
+ * 承诺型把关（方案批准/子代理派发/完成声明）的独立预算：与回复前/连败的深审预算互不挤占
+ * （2026-12-05 用户裁决"独立承诺预算"——派发每轮可多次且签名各异，共享会饿死回复前把关）。
+ * 可选 + core 侧默认（每轮 2 / 每会话 8），旧 advisor.json 缺键仍能解析。
+ */
+export const advisorCommitmentTierSchema = z.strictObject({
+  perTurnBudget: positiveInt.optional(),
+  perSessionBudget: positiveInt.optional(),
+});
+
+/**
  * 顾问全局配置。文件落在 `<cliStorageRoot>/advisor.json`，core **每次咨询时读**，
  * 因此改文件下一次咨询即生效；文件缺失或损坏一律降级为默认关闭。
  */
@@ -41,12 +51,17 @@ export const advisorSettingsSchema = z.strictObject({
   minNewTokens: nonNegativeInt,
   fastTier: advisorTierSchema,
   deepTier: advisorDeepTierSchema,
+  commitmentTier: advisorCommitmentTierSchema,
   timeoutMs: z.strictObject({ fast: positiveInt, deep: positiveInt }),
 });
 
 /** 深审独立预算默认值（core 读取缺省键时套用，与 defaultAdvisorSettings 同源）。 */
 export const ADVISOR_DEEP_TURN_BUDGET_DEFAULT = 1;
 export const ADVISOR_DEEP_SESSION_BUDGET_DEFAULT = 6;
+
+/** 承诺型把关独立预算默认值（方案批准/子代理派发/完成声明共用，与回复前/连败互不挤占）。 */
+export const ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT = 2;
+export const ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT = 8;
 
 /** 表单只提交改动的顶层键；未提交的键保持原值。 */
 export const advisorSettingsUpdateSchema = advisorSettingsSchema.partial();
@@ -72,6 +87,10 @@ export const defaultAdvisorSettings: AdvisorSettings = {
     maxOutputTokens: 16384,
     perTurnBudget: ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
     perSessionBudget: ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
+  },
+  commitmentTier: {
+    perTurnBudget: ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT,
+    perSessionBudget: ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT,
   },
   timeoutMs: { fast: 30_000, deep: 90_000 },
 };

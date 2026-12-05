@@ -1171,6 +1171,80 @@ describe("advisor hook mapping", () => {
     expect(fixture.generateTextCalls).toBe(1);
     expect(state.stuckCount).toBe(3);
   });
+
+  it("keeps commitment budgets separate from the deep-review budget", async () => {
+    await enableAdvisorStorage(
+      advisorSettings({ commitmentTier: { perTurnBudget: 1, perSessionBudget: 8 } }),
+    );
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+    const state = advisorRuntimeState(fixture.runtime);
+
+    await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "Agent",
+        toolInput: { description: "task A" },
+      }),
+    );
+    // 清批租约：真实场景两次派发分属不同批次；同批会被 batch-lease 先跳过，到不了预算闸。
+    state.batchLeaseKey = undefined;
+    await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "Agent",
+        toolInput: { description: "task B" },
+      }),
+    );
+
+    // 第一个派发吃掉承诺桶（每轮 1），第二个被 turn-budget 跳过；
+    // 深审桶（回复前/连败）与快判桶全程未被触碰。
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastSkipLog(fixture)?.skipReason).toBe("turn-budget");
+    expect(state.turnCommitmentCount).toBe(1);
+    expect(state.turnDeepConsultCount).toBe(0);
+    expect(state.turnConsultCount).toBe(0);
+  });
+
+  it("fires the stuck consult despite production freshness gates", async () => {
+    await enableAdvisorStorage(advisorSettings({ minNewTokens: 2000, cooldownSteps: 3 }));
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    for (const command of ["a", "b", "c", "d"]) {
+      await runner.run(postToolUseFailureInput({ command }));
+    }
+
+    // 无进展层豁免增量阈值/冷却（E1 二次根因同类）：生产口径的闸不再挡住方向审阅。
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("stuck");
+    expect(lastPayload(fixture.events)?.tier).toBe("fast");
+  });
+
+  it("resets the stuck counter on any tool success before the threshold", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+    const state = advisorRuntimeState(fixture.runtime);
+
+    for (const command of ["a", "b", "c"]) {
+      await runner.run(postToolUseFailureInput({ command }));
+    }
+    expect(state.stuckCount).toBe(3);
+
+    await runner.run(postToolUseInput());
+    expect(state.stuckCount).toBe(0);
+
+    for (const command of ["d", "e", "f"]) {
+      await runner.run(postToolUseFailureInput({ command }));
+    }
+
+    expect(state.stuckCount).toBe(3);
+    expect(fixture.generateTextCalls).toBe(0);
+  });
 });
 
 function preToolUseInput(overrides: {

@@ -16,7 +16,7 @@
 - 顾问模型从活 catalog 选，可跨厂（2026-12-05 放开 v1 的 GLM 系限制），且必须 ≠ 主模型（相同则 consult 时静默跳过）。
 - 配置只放自定义设置页签（全局），不做会话级覆盖。
 - 两档响应：快判 / 深审。
-- 触发五层：步级周期与阶段结论、工具级高危拦截、回复前把关、连败介入、方案批准把关（2026-12-05 新增，另加主动请教工具共六种触发）。
+- 触发九节点：步级周期与阶段结论、工具级高危拦截、回复前把关、连败介入、方案批准把关、子代理派发把关、完成声明把关、无进展介入（2026-12-05，另加主动请教工具）。
 - 用量单列，不进任务 totalTokens。
 - 主会话界面有可见、可展开的顾问状态行；事件持久化，桌面连续链路与手机可重放链路终态一致。
 
@@ -58,7 +58,7 @@
 3. 批内一次：并行批用批级租约，一批只咨询一次。
 4. 增量阈值：距上次咨询新增不足 **2000 token** 跳过（`estimateRuntimeEntryTokens`）。**仅快判**——深审豁免（2026-12-05 dev 实测：最终回复不足 2000 token 曾把 deep/stop 挡在 min-new-tokens，回复前把关仍不运行）。
 5. 冷却：距上次咨询不足 **3 个 model step** 跳过。**仅快判**——深审豁免（同上；深审防重复靠独立预算 + `stopHookActive`/签名去重）。
-6. 预算分档：**快判预算**（步级+工具级）每轮 **3 次**、每会话 **12 次**；**深审预算独立**（2026-12-05 用户裁决：快判曾当轮吃光预算，深审在装机版从未运行过）：每轮 **1 次**、每会话 **6 次**。**深审档内部共享该预算**（回复前 / 连败 / 方案批准 / 主动请教四种触发竞争同一份额）：方案批准先消耗后，同轮回复前把关会被 turn-budget 闸 fail-open 跳过（2026-12-05 独立审查确认；默认 1/轮 时"提方案→批准→执行→收尾"轮型里 Stop 把关必失效，用户当前 2/轮缓解）。**会话预算与冷却按实际发出的请求计（含失败）**，防止对不可用的顾问模型无限重试；**快判每轮预算只计产出可解析判定的咨询**——`unavailable`（含 aborted）终态回滚本轮计数，回滚只动本档计数（2026-12-05 修复：失败尝试曾吃光每轮预算，饿死 Stop 级把关）。
+6. 预算分桶（2026-12-05 用户裁决"独立承诺预算"）：**三桶互不挤占**。**快判桶**（步级+工具级+无进展）每轮 **3 次**、每会话 **12 次**；**深审桶**（回复前+连败）每轮 **1 次**、每会话 **6 次**（`deepTier.perTurnBudget`/`perSessionBudget`）；**承诺桶**（方案批准+子代理派发+完成声明）每轮 **2 次**、每会话 **8 次**（`commitmentTier.perTurnBudget`/`perSessionBudget`）。派发每轮可多次且签名各异，曾与回复前共享深审桶（12-05 独立审查确认会饿死 Stop 把关），现独立。**会话预算按实际发出的请求计（含失败）**，防止对不可用的顾问模型无限重试；**快判每轮预算只计产出可解析判定的咨询**——`unavailable`（含 aborted）终态回滚本轮计数，回滚只动本桶计数（承诺桶与深审桶同口径不回滚）。
 7. 投影内容哈希与上次相同跳过。
 
 ### 3.3 两档响应
@@ -99,7 +99,7 @@
 
 - 全局、默认关闭。文件 `~/.zcode/cli/advisor.json`（尊重 `ZCODE_STORAGE_DIR`，路径用 `bootstrap/src/app/paths.ts` 的布局函数）。
 - **每次咨询时读**，即时生效；不接 watch、不依赖 runtime 重建。
-- 字段：`enabled`、`model`（providerId/modelId/reasoningLevel完整三元组）、`intervalSteps`、`perTurnBudget`、`perSessionBudget`、`cooldownSteps`、`minNewTokens`、`fastTier`/`deepTier` 的推理档与输出上限（deepTier 另有 `perTurnBudget`/`perSessionBudget` 深审独立预算）、`timeoutMs`。
+- 字段：`enabled`、`model`（providerId/modelId/reasoningLevel完整三元组）、`intervalSteps`、`perTurnBudget`、`perSessionBudget`、`cooldownSteps`、`minNewTokens`、`fastTier`/`deepTier` 的推理档与输出上限（deepTier 另有 `perTurnBudget`/`perSessionBudget` 深审独立预算）、**`commitmentTier.perTurnBudget`/`perSessionBudget` 承诺桶独立预算（默认 2/8）**、`timeoutMs`。设置页含承诺桶两个输入。
 - CLI 侧开关走运行时配置/文件，**不用 `ZCODE_CUSTOM_BUILD`**（它在 CLI 恒 false）。
 
 ### 3.7 主模型主动请教（active，MiniMax 路线，2026-12-05 用户裁决）
@@ -504,3 +504,17 @@ C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_
 **反馈分支 modelContent 中性化（同日追加）**：`EXIT_PLAN_DENIED_BY_USER_MESSAGE` 原文 "The plan was not approved by the user."（turn-control.ts:12）——顾问驳回也走该分支，user 归属不实。改为中性 "The plan was not approved."（真实归属由 steer 反馈消息自带前缀），同步更新 runtime-tool-loop.test.ts 两处官方断言。
 
 **门禁（完整链路验证后）**：core advisor **89 例**全过（+2 链路测试：①createPermissionErrorResult→withPlanExitDeniedTurnStop→followUpUserInput 全链断言 reasonSource/input/modelContent；②无来源字段时 turn 仍按 plan_exit_denied 终止的反例）；官方 hooks 五件套 75/75、runtime-tool-loop 隔离后 **4 例 = Windows 既有基线**（两处断言更新在其中通过）；根 typecheck 0、根 lint 0、架构 `ARCHITECTURE_BASE=origin/main` 0 违规；oxfmt 干净。**环境发现（重要）**：顾问生产启用后（advisor.json enabled=true），官方 turn-loop 测试会经 homedir 回退读到真实配置 → 顾问在官方测试里激活 → 78 例假失败；**本机跑官方套件必须 `ZCODE_STORAGE_DIR=$(mktemp -d)` 隔离**。新鲜度检查被 git 网络问题挡住（"expected flush after ref listing"，环境问题）。**仍未验证**：装机版端到端（随下次打包一并观察）。
+
+### 12.13 三节点把关层与承诺桶（2026-12-05，用户点名 #2/#3/#5 并裁决"按分量分档"+"独立承诺预算"）
+
+深审收尾轮（§12.12 后）独立审查点名四缺口，用户裁决后同日补齐：
+
+| 项 | 内容 |
+| --- | --- |
+| 三节点 | 子代理派发（toolName=Agent→深审，reject→deny 派发）；完成声明（toolName=TodoWrite 且 todos 非空全 completed→深审，reject→deny 更新）；无进展（PostToolUseFailure 跨签名连续失败 4 次→快判方向审阅，同签名连败层阈值 2 的互补层；任一成功或咨询尝试后清零，签名命名空间 `stuck:<sig>`） |
+| 承诺桶 | 派发每轮可多次且签名各异，与回复前共享深审桶会饿死 Stop 把关（审查确认）→ 独立预算 `commitmentTier`（默认 2/轮、8/会话），快判/深审/承诺三桶互不挤占；gates 预算闸与 consult 计数/回滚按触发分桶（`isAdvisorCommitmentTrigger`）；settings schema +设置页两个输入 |
+| 无进展豁免 | 快判档本受 min-new-tokens/冷却约束（生产 2000 token 会挡住小增量失败），与 E1 二次根因同类 → gates 豁免 stuck 触发（防重复靠计数清零 + stuck 签名） |
+| 触发枚举 | 10 值（+subagent/todo/stuck）；UI 标签 zh/en 编译强制 |
+| 测试 | +7：派发深审硬拦、完成声明硬拦、部分完成跳过、stuck 阈值与重置、承诺桶隔离（深审/快判计数全程 0）、生产闸下 stuck 仍触发、成功清零分支独立覆盖 |
+
+**门禁**：core advisor **96 例**全过、根 typecheck 0、根 lint 0、架构 0 违规、oxfmt 干净、contracts/shared 已重建。**仍未验证**：custom 三件套复跑（本修正轮补）、装机版端到端（随下次打包）。

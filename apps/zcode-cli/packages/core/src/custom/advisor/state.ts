@@ -23,6 +23,10 @@ export interface AdvisorRuntimeState {
   turnDeepConsultCount: number;
   /** 本会话深审已咨询次数（deepTier.perSessionBudget）。 */
   sessionDeepConsultCount: number;
+  /** 本轮承诺型把关已咨询次数（commitmentTier.perTurnBudget，方案/派发/完成声明）；与深审/快判互不挤占。 */
+  turnCommitmentCount: number;
+  /** 本会话承诺型把关已咨询次数（commitmentTier.perSessionBudget）。 */
+  sessionCommitmentCount: number;
   /** 上次咨询所在的 model step（冷却口径）。 */
   lastConsultModelStep?: number;
   /** 上次咨询时的投影 token 估算（增量口径）。 */
@@ -59,8 +63,11 @@ export function advisorRuntimeState(runtime: AgentRuntimeInternal): AdvisorRunti
     lastConsultTokens: undefined,
     lastProjectionHash: undefined,
     sessionConsultCount: 0,
+    sessionCommitmentCount: 0,
     sessionDeepConsultCount: 0,
+    stuckCount: 0,
     turnConsultCount: 0,
+    turnCommitmentCount: 0,
     turnDeepConsultCount: 0,
   };
   runtimeStates.set(runtime, created);
@@ -72,6 +79,7 @@ export function syncAdvisorTurnScope(state: AdvisorRuntimeState, turnId?: string
   if (state.currentTurnId === turnId) return;
   state.currentTurnId = turnId;
   state.turnConsultCount = 0;
+  state.turnCommitmentCount = 0;
   state.turnDeepConsultCount = 0;
   state.lastConsultModelStep = undefined;
 }

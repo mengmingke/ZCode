@@ -28,7 +28,7 @@ import type {
   AdvisorModelIdentity,
   AdvisorSkipReason,
 } from "./contract.js";
-import { evaluateAdvisorGates } from "./gates.js";
+import { evaluateAdvisorGates, isAdvisorCommitmentTrigger } from "./gates.js";
 import { buildAdvisorProjection } from "./projection.js";
 import {
   ADVISOR_SYSTEM_PROMPT,
@@ -116,6 +116,7 @@ export async function runAdvisorConsult(
       signature: request.signature,
       state,
       tier: request.tier,
+      trigger: request.trigger,
     });
     if (!gate.ok) return await skipAdvisorConsult(runtime, identity, gate.reason);
 
@@ -124,7 +125,10 @@ export async function runAdvisorConsult(
     // 预算分档（2026-12-05）：快判与深审各计各的，深审不再被快判当轮吃光预算饿死。
     state.inFlight = true;
     leaseAcquired = true;
-    if (request.tier === "deep") {
+    if (isAdvisorCommitmentTrigger(request.trigger)) {
+      state.turnCommitmentCount += 1;
+      state.sessionCommitmentCount += 1;
+    } else if (request.tier === "deep") {
       state.turnDeepConsultCount += 1;
       state.sessionDeepConsultCount += 1;
     } else {
@@ -170,8 +174,10 @@ export async function runAdvisorConsult(
     const reasoningText = advisorReasoningText(result);
     const verdict = parseAdvisorVerdict(result.text);
     if (!verdict) {
-      // 解析不出判定：不给建议也不拦主任务，按不可用记账；不占本档每轮预算（见 catch 同口径）。
-      if (request.tier === "deep") {
+      // 解析不出判定：不给建议也不拦主任务，按不可用记账；不占本桶每轮预算（见 catch 同口径）。
+      if (isAdvisorCommitmentTrigger(request.trigger)) {
+        state.turnCommitmentCount = Math.max(0, state.turnCommitmentCount - 1);
+      } else if (request.tier === "deep") {
         state.turnDeepConsultCount = Math.max(0, state.turnDeepConsultCount - 1);
       } else {
         state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
@@ -220,7 +226,9 @@ export async function runAdvisorConsult(
     // （2026-12-05 实机）。会话预算与冷却仍按实际请求计，继续兜住对不可用模型的重试。
     // 只回滚自己取过租约的那次：计数前的异常（投影/闸门抛错）不能减别人的预算。回滚只动本档计数。
     if (leaseAcquired) {
-      if (request.tier === "deep") {
+      if (isAdvisorCommitmentTrigger(request.trigger)) {
+        state.turnCommitmentCount = Math.max(0, state.turnCommitmentCount - 1);
+      } else if (request.tier === "deep") {
         state.turnDeepConsultCount = Math.max(0, state.turnDeepConsultCount - 1);
       } else {
         state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);

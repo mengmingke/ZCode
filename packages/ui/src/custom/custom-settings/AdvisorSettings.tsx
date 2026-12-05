@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT,
+  ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT,
   ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
   ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
   defaultAdvisorSettings,
@@ -104,6 +106,8 @@ function getChanges(
   const deepMaxOutputTokens = readInt(data, "deepMaxOutputTokens");
   const deepPerTurnBudget = readInt(data, "deepPerTurnBudget");
   const deepPerSessionBudget = readInt(data, "deepPerSessionBudget");
+  const commitmentTurnBudget = readInt(data, "commitmentTurnBudget");
+  const commitmentSessionBudget = readInt(data, "commitmentSessionBudget");
   const timeoutFast = readInt(data, "timeoutFast");
   const timeoutDeep = readInt(data, "timeoutDeep");
   if (
@@ -116,6 +120,8 @@ function getChanges(
     deepMaxOutputTokens === undefined ||
     deepPerTurnBudget === undefined ||
     deepPerSessionBudget === undefined ||
+    commitmentTurnBudget === undefined ||
+    commitmentSessionBudget === undefined ||
     timeoutFast === undefined ||
     timeoutDeep === undefined ||
     intervalSteps < 1 ||
@@ -127,6 +133,8 @@ function getChanges(
     deepMaxOutputTokens < 1 ||
     deepPerTurnBudget < 1 ||
     deepPerSessionBudget < 1 ||
+    commitmentTurnBudget < 1 ||
+    commitmentSessionBudget < 1 ||
     timeoutFast < 1 ||
     timeoutDeep < 1
   ) {
@@ -182,6 +190,19 @@ function getChanges(
   }
   if (timeoutFast !== base.timeoutMs.fast || timeoutDeep !== base.timeoutMs.deep) {
     changes.timeoutMs = { fast: timeoutFast, deep: timeoutDeep };
+  }
+  const baseCommitmentTurn =
+    base.commitmentTier.perTurnBudget ?? ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT;
+  const baseCommitmentSession =
+    base.commitmentTier.perSessionBudget ?? ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT;
+  if (
+    commitmentTurnBudget !== baseCommitmentTurn ||
+    commitmentSessionBudget !== baseCommitmentSession
+  ) {
+    changes.commitmentTier = {
+      perTurnBudget: commitmentTurnBudget,
+      perSessionBudget: commitmentSessionBudget,
+    };
   }
   return changes;
 }
@@ -480,6 +501,20 @@ export function AdvisorSettings({
           name="deepPerSessionBudget"
           label={messages.advisorDeepPerSessionBudget}
           value={base.deepTier.perSessionBudget ?? ADVISOR_DEEP_SESSION_BUDGET_DEFAULT}
+          min={1}
+          disabled={saving}
+        />
+        <AdvisorNumber
+          name="commitmentTurnBudget"
+          label={messages.advisorCommitmentPerTurnBudget}
+          value={base.commitmentTier.perTurnBudget ?? ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT}
+          min={1}
+          disabled={saving}
+        />
+        <AdvisorNumber
+          name="commitmentSessionBudget"
+          label={messages.advisorCommitmentPerSessionBudget}
+          value={base.commitmentTier.perSessionBudget ?? ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT}
           min={1}
           disabled={saving}
         />

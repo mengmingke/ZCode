@@ -1,5 +1,7 @@
-import type { AdvisorConsultTier } from "@zcode/contracts";
+import type { AdvisorConsultTier, AdvisorConsultTrigger } from "@zcode/contracts";
 import {
+  ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT,
+  ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT,
   ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
   ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
   type AdvisorSettings,
@@ -7,6 +9,14 @@ import {
 import type { AdvisorSkipReason } from "./contract.js";
 import type { AdvisorProjection } from "./projection.js";
 import type { AdvisorRuntimeState } from "./state.js";
+
+/** 承诺型把关触发（独立预算桶）：方案批准 / 子代理派发 / 完成声明。 */
+const ADVISOR_COMMITMENT_TRIGGERS: ReadonlySet<string> = new Set(["plan", "subagent", "todo"]);
+
+/** 承诺型触发走独立预算桶（gates 预算闸与 consult 计数/回滚共用同一口径）。 */
+export function isAdvisorCommitmentTrigger(trigger: AdvisorConsultTrigger): boolean {
+  return ADVISOR_COMMITMENT_TRIGGERS.has(trigger);
+}
 
 /** 七道闸的输入。 */
 export interface AdvisorGateInput {
@@ -23,6 +33,8 @@ export interface AdvisorGateInput {
   state: AdvisorRuntimeState;
   /** 咨询档位：预算闸按档分流，深审不与快判共享每轮/会话预算。 */
   tier: AdvisorConsultTier;
+  /** 触发层：承诺型触发走独立预算桶，与深审/快判互不挤占。 */
+  trigger: AdvisorConsultTrigger;
 }
 
 export type AdvisorGateResult = { ok: true } | { ok: false; reason: AdvisorSkipReason };
@@ -46,8 +58,9 @@ export function evaluateAdvisorGates(input: AdvisorGateInput): AdvisorGateResult
   // 新鲜度闸（增量阈值/冷却）是快判导向的防高频手段，跨档共享会饿死回复前深审：
   // 最终回复往往不足 minNewTokens、且距上次快判不足 cooldownSteps（2026-12-05 dev 实测
   // deep/stop 被 min-new-tokens 跳过）。深审改用独立预算 + stopHookActive/签名去重防重复，
-  // 豁免这两道闸，保证每轮回复前把关真正运行。
-  if (input.tier !== "deep") {
+  // 豁免这两道闸，保证每轮回复前把关真正运行。无进展层同为方向审阅（失败计数已达阈值，
+  // 增量往往很小），同样豁免；防重复靠计数清零 + stuck:<sig> 签名。
+  if (input.tier !== "deep" && input.trigger !== "stuck") {
     const lastTokens = input.state.lastConsultTokens;
     if (
       lastTokens !== undefined &&
@@ -62,8 +75,21 @@ export function evaluateAdvisorGates(input: AdvisorGateInput): AdvisorGateResult
     }
   }
 
-  // 预算分档（2026-12-05）：深审用独立计数与限额，快判吃光自己的预算不再饿死回复前把关。
-  if (input.tier === "deep") {
+  // 预算分桶（2026-12-05）：快判/深审/承诺型三桶互不挤占——派发每轮可多次且签名各异，
+  // 与回复前共享深审桶会饿死回复前把关（独立承诺预算为用户裁决）。
+  const isCommitment = ADVISOR_COMMITMENT_TRIGGERS.has(input.trigger);
+  if (isCommitment) {
+    const commitmentTurnBudget =
+      input.settings.commitmentTier.perTurnBudget ?? ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT;
+    const commitmentSessionBudget =
+      input.settings.commitmentTier.perSessionBudget ?? ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT;
+    if (input.state.turnCommitmentCount >= commitmentTurnBudget) {
+      return { ok: false, reason: "turn-budget" };
+    }
+    if (input.state.sessionCommitmentCount >= commitmentSessionBudget) {
+      return { ok: false, reason: "session-budget" };
+    }
+  } else if (input.tier === "deep") {
     const deepTurnBudget =
       input.settings.deepTier.perTurnBudget ?? ADVISOR_DEEP_TURN_BUDGET_DEFAULT;
     const deepSessionBudget =
