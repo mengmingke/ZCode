@@ -266,3 +266,113 @@ describe("advisor usage", () => {
     }
   });
 });
+
+describe("advisor app usage", () => {
+  it("queryAdvisorAppUsage 只统计 advisor 行，轮次与工具维度置零", async () => {
+    const { store, sessionID, tempRoot } = await createStore("app-advisor");
+    const turnID = createTurnId("advisor-app-usage-turn");
+    try {
+      await recordMainTurnRows(store, sessionID, turnID);
+      await recordAdvisorRows(store, sessionID);
+
+      const advisor = await store.queryAdvisorAppUsage({ since: 0, until: NOW, tzOffsetMs: 0 });
+
+      // 只含两条 advisor 行（24 + 7），主会话与 compact 行不进顾问口径。
+      expect(advisor.totals).toMatchObject({
+        totalTokens: 31,
+        inputTokens: 27,
+        outputTokens: 4,
+        reasoningTokens: 2,
+        cacheCreationTokens: 1,
+        cacheReadTokens: 3,
+        modelRequestCount: 2,
+        modelErrorCount: 1,
+      });
+      expect(advisor.models).toEqual([
+        {
+          modelId: "model-advisor",
+          totalTokens: 31,
+          inputTokens: 27,
+          outputTokens: 4,
+          requestCount: 2,
+        },
+      ]);
+      // 顾问不写 turn_usage / tool_usage：这两个维度必须置零，不能把主任务数据算进顾问。
+      expect(advisor.turnTotals).toEqual({
+        totalSessions: 0,
+        totalTurns: 0,
+        avgTurnDurationMs: null,
+        longestSessionMs: 0,
+      });
+      expect(advisor.toolTotals).toEqual({ toolCallCount: 0, toolErrorCount: 0 });
+      expect(advisor.tools).toEqual([]);
+      expect(advisor.days).toHaveLength(1);
+      expect(advisor.days[0]).toMatchObject({ totalTokens: 31, turnCount: 0, toolCallCount: 0 });
+      expect(advisor.dayModels).toEqual([
+        { dayIndex: advisor.dayModels[0]?.dayIndex, modelId: "model-advisor", totalTokens: 31 },
+      ]);
+
+      // 官方应用级口径不变：仍含顾问行。
+      const app = await store.queryAppUsage({ since: 0, until: NOW, tzOffsetMs: 0 });
+      expect(app.totals.totalTokens).toBe(196);
+    } finally {
+      await disposeStore(store, tempRoot);
+    }
+  });
+
+  it("queryAdvisorAppUsage 跨会话汇总顾问行，且没有顾问行时返回空结果", async () => {
+    const { store, sessionID, tempRoot } = await createStore("app-advisor-empty");
+    const turnID = createTurnId("advisor-app-empty-turn");
+    try {
+      await recordMainTurnRows(store, sessionID, turnID);
+
+      const empty = await store.queryAdvisorAppUsage({ since: 0, until: NOW, tzOffsetMs: 0 });
+      expect(empty.totals.totalTokens).toBe(0);
+      expect(empty.totals.modelRequestCount).toBe(0);
+      expect(empty.models).toEqual([]);
+      expect(empty.days).toEqual([]);
+      expect(empty.dayModels).toEqual([]);
+
+      await recordAdvisorRows(store, sessionID);
+      const otherSessionID = createSessionId("app-advisor-other");
+      await store.createSession({
+        id: otherSessionID,
+        projectID: createProjectId("app-advisor-project-other"),
+        slug: "app-advisor-other",
+        directory: tempRoot,
+        title: "app-advisor-other",
+        version: "0.1.0",
+      });
+      await store.recordModelUsage({
+        id: "app-advisor-other-1",
+        logicalRequestId: "app-advisor-other-1",
+        sessionID: otherSessionID,
+        querySource: "advisor",
+        providerId: "p",
+        modelId: "model-advisor-2",
+        status: "completed",
+        startedAt: NOW - 500,
+        inputTokens: 9,
+        outputTokens: 1,
+        computedTotalTokens: 10,
+      });
+
+      const advisor = await store.queryAdvisorAppUsage({ since: 0, until: NOW, tzOffsetMs: 0 });
+      expect(advisor.totals).toMatchObject({
+        totalTokens: 41,
+        inputTokens: 36,
+        outputTokens: 5,
+        modelRequestCount: 3,
+        modelErrorCount: 1,
+      });
+      expect(advisor.models.map((model) => model.modelId)).toEqual([
+        "model-advisor",
+        "model-advisor-2",
+      ]);
+      expect(advisor.days).toHaveLength(1);
+      expect(advisor.days[0]?.totalTokens).toBe(41);
+    } finally {
+      await disposeStore(store, tempRoot);
+    }
+  });
+});

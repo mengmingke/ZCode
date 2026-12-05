@@ -2082,7 +2082,7 @@ modules:
   - id: custom-settings
     roots: [packages/ui/src/custom/custom-settings]
     managed: true
-    requires: [advisor-settings-protocol, liquid-glass-theme, pet-settings-protocol, shared, ui]
+    requires: [advisor-settings-protocol, advisor-usage, liquid-glass-theme, pet-settings-protocol, shared, ui]
     publicEntrypoints:
       - packages/ui/src/custom/custom-settings/index.ts
       - packages/ui/src/custom/custom-settings/contract.ts
@@ -2139,6 +2139,24 @@ modules:
       - apps/zcode-cli/packages/core/src/custom/advisor/index.ts
       - apps/zcode-cli/packages/core/src/custom/advisor/contract.ts
     layers: {app: .}
+  # [custom] cli-advisor-app-usage
+  - id: cli-advisor-app-usage
+    roots: [apps/zcode-cli/packages/adapters/src/custom/advisor-app-usage]
+    managed: true
+    requires: [zcode-cli]
+    publicEntrypoints:
+      - apps/zcode-cli/packages/adapters/src/custom/advisor-app-usage/index.ts
+      - apps/zcode-cli/packages/adapters/src/custom/advisor-app-usage/contract.ts
+    layers: {adapters: .}
+  # [custom] advisor-usage
+  - id: advisor-usage
+    roots: [packages/ui/src/custom/advisor-usage]
+    managed: true
+    requires: [shared, ui]
+    publicEntrypoints:
+      - packages/ui/src/custom/advisor-usage/index.ts
+      - packages/ui/src/custom/advisor-usage/contract.ts
+    layers: {ui: .}
 
 global:
   # 临时时间戳（2026-09-10）：unmanaged-new-file 只约束此日期之后首次入库的文件。

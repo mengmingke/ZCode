@@ -109,6 +109,7 @@ import * as sessionInputRepository from "./repositories/session-inputs.js";
 import * as sessionRepository from "./repositories/sessions.js";
 import * as todoRepository from "./repositories/todos.js";
 import * as usageRepository from "./repositories/usage.js";
+import { queryAdvisorAppUsage } from "../../custom/advisor-app-usage/index.js"; // [custom] cli-advisor-app-usage
 
 function forkChildSessionId(entry: SessionEntryInfo): SessionId | null {
   if (!entry.data || typeof entry.data !== "object" || Array.isArray(entry.data)) return null;
@@ -1012,6 +1013,11 @@ export class SqliteSessionStore
   // [custom] cli-advisor: 顾问用量单列查询委托。
   async queryAdvisorUsage(input: AdvisorUsageQueryInput): Promise<AdvisorUsageQueryResult> {
     return usageRepository.queryAdvisorUsage(this.db, input);
+  }
+
+  // [custom] cli-advisor-app-usage: 顾问应用级用量单列查询委托。
+  async queryAdvisorAppUsage(input: AppUsageQueryInput): Promise<AppUsageQueryResult> {
+    return queryAdvisorAppUsage(this.db, input);
   }
 
   async recordInputHistory(input: {

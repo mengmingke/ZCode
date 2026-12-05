@@ -5002,7 +5002,8 @@ export function createZCodeAgentService(
       // 载荷同形；旧词消费清零，CLI 旧 case 留到旧词删除之时）。
       return active.client.request(
         V4_METHODS.usageStats,
-        { range: params.range, timeZone: params.timeZone },
+        // [custom] cli-advisor-app-usage: scope 缺省不发字段，老 CLI 的 strict 入参校验保持不变。
+        { range: params.range, timeZone: params.timeZone, ...(params.scope ? { scope: params.scope } : {}) },
         v4UsageStatsResultSchema,
       );
     },

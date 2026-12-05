@@ -1202,6 +1202,9 @@ export interface UsageStorePort {
   queryTaskUsage(input: TaskUsageQueryInput): Promise<TaskUsageQueryResult>;
   // [custom] cli-advisor: 顾问用量单列查询；可选方法，避免打断其它实现者与测试替身。
   queryAdvisorUsage?(input: AdvisorUsageQueryInput): Promise<AdvisorUsageQueryResult>;
+  // [custom] cli-advisor-app-usage: 顾问应用级用量单列查询（只统计 query_source='advisor' 的 model_usage 行）；
+  // 可选方法，缺席时协议 handler 按空快照返回，不回退全应用口径。
+  queryAdvisorAppUsage?(input: AppUsageQueryInput): Promise<AppUsageQueryResult>;
 }
 
 export interface LocalSettingStorePort {

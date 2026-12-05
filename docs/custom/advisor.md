@@ -169,6 +169,9 @@
 - 新查询与 `queryAppUsage` 同文件同形态（`adapters/.../repositories/usage.ts`），端口契约 `session-store.port.ts:1178-1184`、结果类型 :1165-1176、委托 `sqlite-session-store.ts:1002-1008`。
 - `queryTaskUsage` 排除 advisor：改 SQL（:572-588）或累加循环（:610-638）；**不动增量基线白名单**（:698-707）。
 - 协议结果 schema 是 `.strict()`（`shared/src/zcode-protocol/index.ts:2109-2122`），单列展示需扩 schema + handler + UI 读取点。
+- **应用级顾问单列（2026-12-05）**：`queryAdvisorAppUsage` 放 adapters 自定义托管模块 `cli-advisor-app-usage`（不写进官方 `repositories/usage.ts`，零冲突）；协议 `usage/stats` 入参新增可选 `scope: "all" | "advisor"`（`zcodeUsageStatsParamsSchema`），handler 按 scope 分派，快照仍由官方 `buildAppUsageSnapshot` 组装，UI 复用官方热力图 / 趋势 / 饼图。
+- 顾问不产生 `turn_usage` / `tool_usage` 行：单列查询把 `turnTotals`、`toolTotals` 置零、`tools` 置空，顾问用量面板不展示会话数、轮次、工具调用与最长会话。
+- 官方应用级口径不变：`queryAppUsage` 仍计入 advisor 行，顾问只做单列展示。
 
 ## 6. 事件顺序
 

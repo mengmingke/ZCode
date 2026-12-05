@@ -176,6 +176,11 @@ export interface UsageStatsSnapshot {
 export const APP_USAGE_RANGES = ["all", "7d", "30d"] as const;
 export type AppUsageRange = (typeof APP_USAGE_RANGES)[number];
 
+// [custom] cli-advisor-app-usage: 用量统计口径。all = 官方全应用口径（含顾问行）；
+// advisor = 只统计 model_usage 里 query_source='advisor' 的行。
+export const APP_USAGE_SCOPES = ["all", "advisor"] as const;
+export type AppUsageScope = (typeof APP_USAGE_SCOPES)[number];
+
 export const appUsageFavoriteModelSchema = z.object({
   modelId: z.string().nullable(),
   totalTokens: z.number(),
@@ -278,6 +283,8 @@ export type AppUsageSnapshot = z.infer<typeof appUsageSnapshotSchema>;
 export interface AppUsageRequest {
   range: AppUsageRange;
   timeZone?: string;
+  /** [custom] cli-advisor-app-usage: 统计口径；缺省为官方全应用口径。 */
+  scope?: AppUsageScope;
 }
 
 export interface CodingPlanUsageSnapshot {

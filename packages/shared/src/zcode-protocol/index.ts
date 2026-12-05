@@ -45,7 +45,7 @@ import { modelExecutionSchema } from "../model-execution.js";
 export type { ModelExecutionSelectionFallback } from "../model-execution.js";
 export * from "../off-peak-execution.js";
 import { modelSelectionSchema } from "../model-selection.js";
-import { APP_USAGE_RANGES, appUsageSnapshotSchema } from "../usage-stats.js";
+import { APP_USAGE_RANGES, APP_USAGE_SCOPES, appUsageSnapshotSchema } from "../usage-stats.js"; // [custom] cli-advisor-app-usage
 import { DYNAMIC_WORKFLOW_MODES } from "../dynamic-workflow-feature.js";
 import { errorAttributionSchema } from "../zcode-protocol-v4/snapshot.js";
 import { workflowLaunchMetaSchema } from "../zcode-protocol-v4/workflow-row-meta.js";
@@ -2098,6 +2098,7 @@ export const zcodeUsageStatsParamsSchema = z
   .object({
     range: z.enum(APP_USAGE_RANGES),
     timeZone: z.string().optional(),
+    scope: z.enum(APP_USAGE_SCOPES).optional(), // [custom] cli-advisor-app-usage
   })
   .strict();
 export const zcodeUsageStatsResultSchema = appUsageSnapshotSchema;

@@ -2065,7 +2065,11 @@ export async function getUsageStats(context: ZCodeProtocolAgentServerContext, ra
   // SessionStorePort 与 UsageStorePort 是分离接口，但实际 store 同时实现两者；
   // 沿用 core/usage-observability 的运行时收窄方式访问只读聚合方法。
   const usageStore = context.deps.sessionStore as Partial<UsageStorePort> | undefined;
-  if (!usageStore?.queryAppUsage) {
+  // [custom] cli-advisor-app-usage: scope=advisor 时改走顾问单列查询；store 未实现单列查询时按空快照返回，
+  // 绝不回退全应用口径（否则会把主任务用量当成顾问用量展示）。
+  const advisorScope = params.scope === "advisor";
+  const queryAdvisorAppUsage = advisorScope ? usageStore?.queryAdvisorAppUsage : undefined;
+  if (!usageStore?.queryAppUsage || (advisorScope && !queryAdvisorAppUsage)) {
     // 无 usage store（不应发生）：返回空快照而非抛错，便于 UI 显示空态。
     return buildAppUsageSnapshot(
       {
@@ -2096,7 +2100,10 @@ export async function getUsageStats(context: ZCodeProtocolAgentServerContext, ra
     );
   }
 
-  const result = await usageStore.queryAppUsage({ since, until, tzOffsetMs });
+  // [custom] cli-advisor-app-usage: 顾问口径与官方口径共用同一个快照构建器。
+  const result = queryAdvisorAppUsage
+    ? await queryAdvisorAppUsage.call(usageStore, { since, until, tzOffsetMs })
+    : await usageStore.queryAppUsage({ since, until, tzOffsetMs });
   return buildAppUsageSnapshot(result, buildOptions);
 }
 

@@ -26,7 +26,7 @@ import type {
 import type { RemoteConversationTelemetryEvent } from "@zcode/shared/conversation-telemetry";
 import type { Event, IDisposable } from "@zcode/rpc";
 import { ServiceChannels } from "@zcode/shared";
-import type { AppUsageRange, AppUsageSnapshot, ZCodeTaskTokenUsageResult } from "@zcode/shared";
+import type { AppUsageRange, AppUsageScope, AppUsageSnapshot, ZCodeTaskTokenUsageResult } from "@zcode/shared"; // [custom] cli-advisor-app-usage
 import type { DynamicWorkflowMode } from "@zcode/shared";
 import type { ZCodeAutomation, ZCodeAutomationRun } from "@zcode/shared";
 import type {
@@ -306,6 +306,8 @@ export interface ZCodeAgentListSessionSubagentsParams extends ZCodeAgentSessionT
 export interface ZCodeAgentAppUsageParams {
   range: AppUsageRange;
   timeZone?: string;
+  /** [custom] cli-advisor-app-usage: 统计口径；缺省为官方全应用口径。 */
+  scope?: AppUsageScope;
 }
 
 export interface ZCodeAgentTaskTokenUsageParams extends ZCodeAgentSessionTarget {}

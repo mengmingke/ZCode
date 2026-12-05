@@ -87,6 +87,7 @@ export function createUsageStatsService(
       return dependencies.zcodeAgentService.getAppUsageStats({
         range: request.range,
         timeZone: request.timeZone,
+        ...(request.scope ? { scope: request.scope } : {}), // [custom] cli-advisor-app-usage
       });
     },
     async getCodingPlanUsageSnapshot(
