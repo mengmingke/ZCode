@@ -56,7 +56,6 @@ export function advisorRuntimeState(runtime: AgentRuntimeInternal): AdvisorRunti
     currentModelStep: 0,
     currentTurnId: undefined,
     failureCounts: new Map(),
-    stuckCount: 0,
     inFlight: false,
     judgedSignatures: new Set(),
     lastConsultModelStep: undefined,

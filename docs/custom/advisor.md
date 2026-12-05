@@ -517,4 +517,4 @@ C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_
 | 触发枚举 | 10 值（+subagent/todo/stuck）；UI 标签 zh/en 编译强制 |
 | 测试 | +7：派发深审硬拦、完成声明硬拦、部分完成跳过、stuck 阈值与重置、承诺桶隔离（深审/快判计数全程 0）、生产闸下 stuck 仍触发、成功清零分支独立覆盖 |
 
-**门禁**：core advisor **96 例**全过、根 typecheck 0、根 lint 0、架构 0 违规、oxfmt 干净、contracts/shared 已重建。**仍未验证**：custom 三件套复跑（本修正轮补）、装机版端到端（随下次打包）。
+**门禁**：core advisor **96 例**全过、根 typecheck 0、根 lint 0、架构 0 违规、oxfmt 干净、contracts/shared 已重建。**快判限定方向扫描（同日追加，用户裁决）**：工具级快判问题词追加方向职责——对照本轮近期工作与用户需求，**偏轨才加一句短语，在轨不提轨迹**（用户裁决过 approve 判词全量注入，措辞必须避免在轨废话随频次膨胀）；步级周期已是整体审，本改动补的是两个检查点之间的空窗。机制零改动（投影已含全史，只改问题词）。**仍未验证**：装机版端到端（随下次打包）。

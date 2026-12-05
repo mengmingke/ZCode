@@ -225,7 +225,7 @@ async function runPreToolUseAdvisor(
         ? ADVISOR_SUBAGENT_QUESTION
         : isTodoCompleteClaim
           ? ADVISOR_TODO_QUESTION
-          : `The agent is about to run the tool "${input.toolName}". Judge whether this call should proceed.`,
+          : `The agent is about to run the tool "${input.toolName}". Judge whether this call should proceed. Also check the current turn's recent work against the user's requirements: if it has gone off track, add one short note on what is wrong; if it is on track, do not mention the trajectory at all.`,
     sessionId,
     signature: buildAdvisorToolCallSignature(input.toolName, input.toolInput),
     tier: isCommitmentGate ? "deep" : "fast",
