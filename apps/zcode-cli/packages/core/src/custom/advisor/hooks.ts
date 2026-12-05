@@ -1,4 +1,5 @@
 import {
+  EXIT_PLAN_MODE_TOOL_NAME,
   HookEventName,
   type HookInput,
   type HookJSONOutput,
@@ -22,6 +23,21 @@ const ADVISOR_FAILURE_THRESHOLD = 2;
 
 /** 高危作用域：git 与 system 的工具调用默认进入顾问候选。 */
 const ADVISOR_HIGH_RISK_SCOPES: ReadonlySet<string> = new Set(["git", "system"]);
+
+/**
+ * 顾问钩子的挂死看门狗上限。
+ * 修复依据：钩子运行器按注册对象顶层 timeoutMs 计时（core/src/hooks/runner.ts:422，缺省 60s），
+ * descriptor.timeoutMs 只是展示元数据不参与计时（官方 session-mailbox 同样只写 descriptor），
+ * 因此此前四个顾问钩子全部按 60s 被运行器截断——装机版深审（reasoning=max + 16k 输出帽）
+ * 在长会话投影上必然超 60s，每次 Stop 咨询都被杀成 "Model request was cancelled"（日志
+ * durationMs=60020 outcome=timed_out，sess_78093a31/sess_a765b3bc）。真实时限由 consult
+ * 自身的档位超时（settings.timeoutMs，AbortSignal.timeout）负责，本值只是防挂死兜底。
+ */
+const ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS = 1_800_000;
+
+/** 方案批准深审的问题词：要求顾问对照用户真实需求全审计划全文。 */
+const ADVISOR_PLAN_EXIT_QUESTION =
+  "The agent submitted its implementation plan via ExitPlanMode; the user approval dialog opens only after this review. Audit the plan in full against the user's actual requirements: check coverage, risks, missing steps and acceptance criteria, and judge whether it is ready. Reject with concrete gaps if not.";
 
 /** 已经注册过顾问钩子的 runner；防止同一个 runner 重复注册。 */
 const registeredRunners = new WeakSet<object>();
@@ -103,6 +119,7 @@ function advisorHookRegistrations(
       event: HookEventName.PreToolUse,
       source: "builtin.advisor.consult",
       sourceKind: "internal",
+      timeoutMs: ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS,
       descriptor,
       callback: async (input, context) =>
         runPreToolUseAdvisor(runtime, sessionId, input, context.signal),
@@ -111,6 +128,7 @@ function advisorHookRegistrations(
       event: HookEventName.Stop,
       source: "builtin.advisor.consult",
       sourceKind: "internal",
+      timeoutMs: ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS,
       descriptor,
       callback: async (input, context) => runStopAdvisor(runtime, sessionId, input, context.signal),
     },
@@ -118,6 +136,7 @@ function advisorHookRegistrations(
       event: HookEventName.PostToolUseFailure,
       source: "builtin.advisor.consult",
       sourceKind: "internal",
+      timeoutMs: ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS,
       descriptor,
       callback: async (input, context) =>
         runFailureAdvisor(runtime, sessionId, input, context.signal),
@@ -126,6 +145,7 @@ function advisorHookRegistrations(
       event: HookEventName.PostToolUse,
       source: "builtin.advisor.consult",
       sourceKind: "internal",
+      timeoutMs: ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS,
       descriptor,
       callback: async (input) => clearAdvisorFailureCount(runtime, input),
     },
@@ -150,8 +170,8 @@ async function clearAdvisorFailureCount(
 }
 
 /**
- * 工具级：高危工具执行前的快判。
- * 只有这里的 reject 才映射成 permissionDecision=deny（硬拦）；其余场景一律只附建议。
+ * 工具级：高危工具执行前的快判；方案批准：ExitPlanMode 调用前的深审。
+ * 只有这里的 reject 才映射成 permissionDecision=deny（硬拦，高危工具与方案批准共用）；其余场景一律只附建议。
  */
 async function runPreToolUseAdvisor(
   runtime: AgentRuntimeInternal,
@@ -163,28 +183,39 @@ async function runPreToolUseAdvisor(
   const settings = await readAdvisorSettings();
   if (!settings?.enabled) return undefined;
   const state = advisorRuntimeState(runtime);
+  // 方案批准把关（第六层）：PreToolUse 先于权限批准流（call-runner.ts:375 → :450），
+  // 在批准框弹出前深审计划全文。reject→deny 硬拦且带 plan_approval_feedback 来源标记：
+  // 批准框不出，驳回意见经 steer 成为真实 user message，模型同轮按建议修订重提
+  // （turn-control 反馈分支）；深审预算耗尽后 fail-open 弹批准框。
+  // 签名含 plan 全文：新方案=新签名可重审，原样重提=签名去重跳过但批准框照常弹。
+  const isPlanExit = input.toolName === EXIT_PLAN_MODE_TOOL_NAME;
   const outcome = await runAdvisorConsult(runtime, settings, {
     abortSignal: signal,
     batchKey: `${input.turnId ?? "turn"}:${state.currentModelStep}`,
     // 主模型取步级接缝同步的镜像；钩子输入里没有模型字段（审查缺陷 5）。
     mainModel: state.currentMainModel,
     modelStep: state.currentModelStep,
-    predicateMatched: isAdvisorHighRiskTool(input.riskLevel, input.sideEffectScope),
-    question: `The agent is about to run the tool "${input.toolName}". Judge whether this call should proceed.`,
+    predicateMatched: isPlanExit || isAdvisorHighRiskTool(input.riskLevel, input.sideEffectScope),
+    question: isPlanExit
+      ? ADVISOR_PLAN_EXIT_QUESTION
+      : `The agent is about to run the tool "${input.toolName}". Judge whether this call should proceed.`,
     sessionId,
     signature: buildAdvisorToolCallSignature(input.toolName, input.toolInput),
-    tier: "fast",
-    trigger: "tool",
+    tier: isPlanExit ? "deep" : "fast",
+    trigger: isPlanExit ? "plan" : "tool",
     turnId: input.turnId,
   });
   if (outcome.verdict === "reject") {
-    const reason = outcome.adviceText ?? `Advisor rejected the tool call "${input.toolName}".`;
+    const reason = isPlanExit
+      ? `Advisor rejected the plan. Revise it accordingly and resubmit via ExitPlanMode.${outcome.adviceText ? ` Feedback: ${outcome.adviceText}` : ""}`
+      : (outcome.adviceText ?? `Advisor rejected the tool call "${input.toolName}".`);
     return {
       hookSpecificOutput: {
         additionalContext: reason,
         hookEventName: HookEventName.PreToolUse,
         permissionDecision: "deny",
         permissionDecisionReason: reason,
+        ...(isPlanExit ? { permissionDecisionReasonSource: "plan_approval_feedback" } : {}),
       },
     };
   }

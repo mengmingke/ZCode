@@ -87,6 +87,9 @@ export function mergeHookRunResult(target: HookRunResult, next: HookRunResult): 
   if (next.hookPermissionDecisionReason) {
     target.hookPermissionDecisionReason = next.hookPermissionDecisionReason;
   }
+  if (next.hookPermissionDecisionReasonSource) {
+    target.hookPermissionDecisionReasonSource = next.hookPermissionDecisionReasonSource;
+  }
   if (next.permissionBehavior) {
     target.permissionBehavior = mergePermissionBehavior(
       target.permissionBehavior,
@@ -121,6 +124,9 @@ function applyHookSpecificOutput(result: HookRunResult, specific: HookSpecificOu
       if (specific.permissionDecision) {
         result.permissionBehavior = specific.permissionDecision;
         result.hookPermissionDecisionReason = specific.permissionDecisionReason;
+        if (specific.permissionDecisionReasonSource) {
+          result.hookPermissionDecisionReasonSource = specific.permissionDecisionReasonSource;
+        }
       }
       if ("updatedInput" in specific && specific.updatedInput !== undefined) {
         result.updatedInput = specific.updatedInput;

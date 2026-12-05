@@ -9,7 +9,9 @@ import {
 import type { ToolEntry, ToolExecutionResult } from "../types.js";
 
 const DEFAULT_EXIT_PLAN_DENIED_MESSAGE = `Permission denied for ${EXIT_PLAN_MODE_TOOL_NAME}`;
-const EXIT_PLAN_DENIED_BY_USER_MESSAGE = "The plan was not approved by the user.";
+// [custom] cli-advisor：顾问驳回方案也走 feedback 分支，"by the user" 归属可能不实
+// （真实归属由 steer 的反馈消息自带前缀），故用中性措辞。
+const EXIT_PLAN_DENIED_BY_USER_MESSAGE = "The plan was not approved.";
 const WORKFLOW_REFINE_DENIED_BY_USER_MESSAGE = "The workflow run was not approved by the user.";
 const AUTOMATION_CREATE_LIMIT_MODEL_MESSAGE =
   "Automation creation was not performed because the global retained-task limit of 20 was reached. " +

@@ -7935,7 +7935,7 @@ describe("AgentRuntime tool loop", () => {
     expect(runtime.getMode()).toBe("build");
     expect(runtime.getPlanEnabled()).toBe(true);
     expect(providerContentToText(exitPlanToolResult?.content)).toContain(
-      "The plan was not approved by the user.",
+      "The plan was not approved.",
     );
     expect(providerContentToText(exitPlanToolResult?.content)).not.toContain(feedback);
     expect(feedbackUserMessage).toMatchObject({ role: "user" });
@@ -8035,7 +8035,7 @@ describe("AgentRuntime tool loop", () => {
     expect(modelCallCount).toBe(2);
     expect(permissionRequestCount).toBe(1);
     expect(providerContentToText(exitPlanToolResult?.content)).toContain(
-      "The plan was not approved by the user.",
+      "The plan was not approved.",
     );
     expect(providerContentToText(exitPlanToolResult?.content)).not.toContain("feedback follows");
     expect(feedbackUserMessage).toBeUndefined();

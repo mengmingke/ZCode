@@ -1090,10 +1090,10 @@ export interface DynamicWorkflowRunProgressPayload {
   launchInputId?: string;
 }
 
-/** 顾问咨询的触发层：步级周期 / 阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教。 */ // [custom] cli-advisor
-export type AdvisorConsultTrigger = "step" | "periodic" | "tool" | "stop" | "failure" | "active";
+/** 顾问咨询的触发层：步级周期 / 阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教、方案批准把关。 */ // [custom] cli-advisor
+export type AdvisorConsultTrigger = "step" | "periodic" | "tool" | "stop" | "failure" | "active" | "plan";
 
-/** 两档响应：快判（步级 / 工具级）与深审（回复前 / 连败）。 */
+/** 两档响应：快判（步级 / 工具级）与深审（回复前 / 连败 / 方案批准）。 */
 export type AdvisorConsultTier = "fast" | "deep";
 
 /** 六态：咨询中 / 通过 / 驳回 / 附建议 / 跳过 / 不可用。 */
@@ -1105,7 +1105,7 @@ export type AdvisorConsultState =
   | "skipped"
   | "unavailable";
 
-/** 顾问判定三态；只有工具级高危的 reject 才映射为硬拦。 */
+/** 顾问判定三态；工具级高危与方案批准的 reject 映射为硬拦。 */
 export type AdvisorConsultVerdict = "approve" | "reject" | "advise";
 
 /** 顾问用量（与 model_usage 里 query_source='advisor' 的行同口径，不进任务级 totalTokens）。 */

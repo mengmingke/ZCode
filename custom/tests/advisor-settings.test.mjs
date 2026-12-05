@@ -93,7 +93,7 @@ test("配置文件损坏时 read 返回 invalid，update 能修复", async (t) =
     file,
     JSON.stringify({
       ...defaultAdvisorSettings,
-      model: { providerId: "zhipu", modelId: "gpt-4", reasoningLevel: "high" },
+      model: { providerId: "zhipu", modelId: "", reasoningLevel: "high" },
     }),
     "utf8",
   );
@@ -117,7 +117,7 @@ test("非法入参返回 invalid 且不写文件", async (t) => {
   assert.deepEqual(await bridge.update({ perTurnBudget: 0 }), { status: "invalid" });
   assert.deepEqual(await bridge.update({ enabled: "yes" }), { status: "invalid" });
   assert.deepEqual(
-    await bridge.update({ model: { providerId: "zhipu", modelId: "gpt-4", reasoningLevel: "high" } }),
+    await bridge.update({ model: { providerId: "zhipu", modelId: "", reasoningLevel: "high" } }),
     { status: "invalid" },
   );
   assert.equal(existsSync(file), false);

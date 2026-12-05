@@ -28,7 +28,10 @@ import type { AdvisorStatusCapsuleProps } from "./contract.js";
 
 /** 胶囊图标的语义色：六态各不同，窄屏折叠文案后仍靠图标辨态。 */
 const STATE_ICON: Record<AdvisorConsultState, { className: string; Icon: LucideIcon }> = {
-  consulting: { className: "text-warning", Icon: LoaderCircleIcon },
+  consulting: {
+    className: "text-warning animate-spin motion-reduce:animate-none",
+    Icon: LoaderCircleIcon,
+  },
   approved: { className: "text-success", Icon: CheckCircleIcon },
   rejected: { className: "text-destructive", Icon: XCircleIcon },
   advised: { className: "text-foreground", Icon: LightbulbIcon },

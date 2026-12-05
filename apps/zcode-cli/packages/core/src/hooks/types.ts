@@ -58,7 +58,10 @@ export interface HookRegistration {
    * admission 允许后、HookRunStarted 前的异步复核（D24：项目 Hook 入口脚本）。
    * 截止时间等于 timeoutMs，不占用执行计时；返回后 runner 会再次同步执行 admission。
    */
-  verifyBeforeDispatch?: (input: HookInput, signal: AbortSignal) => Promise<HookRunAdmissionDecision>;
+  verifyBeforeDispatch?: (
+    input: HookInput,
+    signal: AbortSignal,
+  ) => Promise<HookRunAdmissionDecision>;
   async?: boolean;
   callback: HookCallback;
   descriptor?: HookExecutionDescriptor | ((input: HookInput) => HookExecutionDescriptor);
@@ -81,6 +84,8 @@ export interface HookRunResult {
   additionalContexts: string[];
   blockRequested?: boolean;
   hookPermissionDecisionReason?: string;
+  /** [custom] cli-advisor：deny 反馈来源（"plan_approval_feedback"→ExitPlanMode 同轮修订重提）。 */
+  hookPermissionDecisionReasonSource?: string;
   permissionBehavior?: HookPermissionDecision;
   permissionRequestResult?: PermissionRequestHookDecision;
   preventContinuation?: boolean;

@@ -13,6 +13,9 @@ import {
 } from "@zcode/contracts";
 import { defaultAdvisorSettings, type AdvisorSettings } from "@zcode/shared";
 import { createInMemoryHookRunner } from "../src/hooks/index.js";
+import type { HookRegistration, HookRunner } from "../src/hooks/types.js";
+import { createPermissionErrorResult } from "../src/tool/executor/errors.js";
+import { withPlanExitDeniedTurnStop } from "../src/tool/executor/turn-control.js";
 import type { AgentRuntimeInternal } from "../src/runtime/internal.js";
 import {
   createRuntimeAssistantEntry,
@@ -765,6 +768,142 @@ describe("advisor hook mapping", () => {
     expect(result.hookPermissionDecisionReason).toContain("dangerous rewrite");
   });
 
+  it("registers advisor hooks with a top-level watchdog timeout above the runner default", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture();
+    // 修复回归守卫：钩子运行器只认注册对象顶层 timeoutMs（缺省 60s），descriptor.timeoutMs
+    // 只是展示元数据；顶层缺失会让深审在 60s 被运行器截断（见 spec §12.10）。
+    const captured: HookRegistration[] = [];
+    const runner = {
+      register: (registration: HookRegistration) => captured.push(registration),
+    } as unknown as HookRunner;
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    expect(captured).toHaveLength(4);
+    for (const registration of captured) {
+      expect(registration.timeoutMs).toBeGreaterThan(60_000);
+    }
+  });
+
+  it("deep-reviews an ExitPlanMode call and denies the approval dialog on reject", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"reject","gap":"requirement X uncovered","change":"add it","next":"revise the plan"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "ExitPlanMode",
+        toolInput: { plan: "1. implement A" },
+      }),
+    );
+
+    expect(result.permissionBehavior).toBe("deny");
+    expect(result.hookPermissionDecisionReason).toContain("requirement X");
+    expect(result.hookPermissionDecisionReasonSource).toBe("plan_approval_feedback");
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("plan");
+    expect(lastPayload(fixture.events)?.tier).toBe("deep");
+  });
+
+  it("routes an advisor plan deny into the in-turn revision feedback branch", () => {
+    const toolCall = { id: "call-plan-deny", name: "ExitPlanMode" } as Parameters<
+      typeof createPermissionErrorResult
+    >[0];
+    const denyResult = createPermissionErrorResult(
+      toolCall,
+      "Advisor rejected the plan. Revise it accordingly and resubmit via ExitPlanMode. Feedback: missing tests",
+      { source: "hook.PreToolUse", reasonSource: "plan_approval_feedback" },
+    );
+    const routed = withPlanExitDeniedTurnStop(denyResult, {
+      mode: "plan",
+      planEnabled: true,
+      toolName: "ExitPlanMode",
+    });
+
+    expect(routed.followUpUserInput?.reasonSource).toBe("plan_approval_feedback");
+    expect(routed.followUpUserInput?.input).toContain("Advisor rejected the plan");
+    expect(routed.modelContent).toBe("The plan was not approved.");
+  });
+
+  it("stops the turn for an ExitPlanMode hook deny without a feedback source", () => {
+    const toolCall = { id: "call-plan-deny-plain", name: "ExitPlanMode" } as Parameters<
+      typeof createPermissionErrorResult
+    >[0];
+    const denyResult = createPermissionErrorResult(
+      toolCall,
+      "policy hook rejected this plan",
+      { source: "hook.PreToolUse" },
+    );
+    const routed = withPlanExitDeniedTurnStop(denyResult, {
+      mode: "plan",
+      planEnabled: true,
+      toolName: "ExitPlanMode",
+    });
+
+    expect(routed.followUpUserInput).toBeUndefined();
+    expect(routed.turnControl?.reason).toBe("plan_exit_denied");
+    expect(routed.turnControl?.stopTurnAfterResult).toBe(true);
+  });
+
+  it("opens the approval dialog with advice attached when the advisor approves the plan", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"approve","reason":"plan covers all requirements"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "ExitPlanMode",
+        toolInput: { plan: "1. implement A" },
+      }),
+    );
+
+    expect(result.permissionBehavior).toBeUndefined();
+    expect(result.additionalContexts.join("\n")).toContain("plan covers all requirements");
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("plan");
+  });
+
+  it("skips a duplicate plan resubmission and lets the approval dialog proceed", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"approve","reason":"plan covers all requirements"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+    const planInput = preToolUseInput({
+      riskLevel: "low",
+      toolName: "ExitPlanMode",
+      toolInput: { plan: "1. implement A" },
+    });
+
+    await runner.run(planInput);
+    const second = await runner.run(planInput);
+
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(second.permissionBehavior).toBeUndefined();
+    expect(lastSkipLog(fixture)?.skipReason).toBe("duplicate-signature");
+  });
+
   it("only attaches advice for a non-reject verdict", async () => {
     await enableAdvisorStorage();
     const fixture = createAdvisorFixture({
@@ -936,6 +1075,8 @@ function preToolUseInput(overrides: {
     | "system"
     | "session"
     | "userInteraction";
+  toolName?: string;
+  toolInput?: unknown;
 }): HookInput {
   return {
     cwd: "C:\\workspace",
@@ -946,8 +1087,8 @@ function preToolUseInput(overrides: {
     sideEffectScope: overrides.sideEffectScope,
     timestamp: new Date().toISOString(),
     toolCallId: "call-advisor",
-    toolInput: { command: "rm -rf build" },
-    toolName: "Bash",
+    toolInput: overrides.toolInput ?? { command: "rm -rf build" },
+    toolName: overrides.toolName ?? "Bash",
     traceId: "trace-advisor",
     turnId: "turn-advisor",
   };

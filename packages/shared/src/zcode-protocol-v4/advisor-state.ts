@@ -6,7 +6,7 @@
 // 规格见 docs/custom/advisor.md（§4 状态所有者、§5.3 顾问事件与状态行）。
 import { z } from "zod";
 
-/** 咨询触发层：步级周期/阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教。 */
+/** 咨询触发层：步级周期/阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教、方案批准把关。 */
 export const advisorConsultTriggerSchema = z.enum([
   "step",
   "periodic",
@@ -14,10 +14,11 @@ export const advisorConsultTriggerSchema = z.enum([
   "stop",
   "failure",
   "active",
+  "plan",
 ]);
 export type AdvisorConsultTrigger = z.infer<typeof advisorConsultTriggerSchema>;
 
-/** 两档响应：快判（步级/工具级）与深审（回复前/连败）。 */
+/** 两档响应：快判（步级/工具级）与深审（回复前/连败/方案批准）。 */
 export const advisorConsultTierSchema = z.enum(["fast", "deep"]);
 export type AdvisorConsultTier = z.infer<typeof advisorConsultTierSchema>;
 
@@ -32,7 +33,7 @@ export const advisorConsultStateSchema = z.enum([
 ]);
 export type AdvisorConsultState = z.infer<typeof advisorConsultStateSchema>;
 
-/** 判定三态；只有工具级高危的 reject 才映射为硬拦。 */
+/** 判定三态；工具级高危与方案批准的 reject 映射为硬拦。 */
 export const advisorConsultVerdictSchema = z.enum(["approve", "reject", "advise"]);
 export type AdvisorConsultVerdict = z.infer<typeof advisorConsultVerdictSchema>;
 

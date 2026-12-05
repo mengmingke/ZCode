@@ -406,6 +406,11 @@ async function executeToolCallImpl(
               reason:
                 preToolHookResult.hookPermissionDecisionReason ?? preToolHookResult.stopReason,
               source: "hook.PreToolUse",
+              // [custom] cli-advisor：钩子声明的反馈来源透传为 reasonSource，
+              // "plan_approval_feedback" 会让 ExitPlanMode 的 hook deny 走同轮修订重提分支。
+              ...(preToolHookResult.hookPermissionDecisionReasonSource
+                ? { reasonSource: preToolHookResult.hookPermissionDecisionReasonSource }
+                : {}),
             },
           ),
           {

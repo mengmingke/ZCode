@@ -180,6 +180,8 @@ export type HookSpecificOutput =
       hookEventName: typeof HookEventName.PreToolUse;
       permissionDecision?: HookPermissionDecision;
       permissionDecisionReason?: string;
+      /** [custom] cli-advisor：deny 的反馈来源标记；"plan_approval_feedback" 走 ExitPlanMode 同轮修订重提分支（turn-control）。 */
+      permissionDecisionReasonSource?: string;
       updatedInput?: unknown;
     }
   | {
@@ -265,6 +267,7 @@ export const HookSpecificOutputSchema = z.discriminatedUnion("hookEventName", [
     hookEventName: z.literal(HookEventName.PreToolUse),
     permissionDecision: z.enum(["allow", "ask", "deny"]).optional(),
     permissionDecisionReason: z.string().optional(),
+    permissionDecisionReasonSource: z.string().optional(),
     updatedInput: z.unknown().optional(),
   }),
   z.object({

@@ -56,6 +56,12 @@ test("六态各有可辨识的呈现：胶囊标记、文案与图标色都不�
   assert.equal(iconColors.size, SIX_STATES.length);
 });
 
+test("咨询中态的图标带旋转动画并尊重减弱动效偏好", () => {
+  const html = render({ advisor: advisorState([consult({ state: "consulting" })]), locale: "zh-CN" });
+  assert.match(html, /animate-spin/);
+  assert.match(html, /motion-reduce:animate-none/);
+});
+
 test("弹层内容：建议正文、顾问思考、模型三元组、耗时与用量都在", () => {
   const html = renderDetails(
     advisorState([
