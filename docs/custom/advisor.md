@@ -35,7 +35,10 @@
 | ------ | ------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
 | 步级   | 每次正常新请求前（周期 + 上一步有实质文本结论）         | `turn-loop.ts` :208 与 :209 之间            | 建议进入本次请求上下文                                                             |
 | 工具级 | 高危工具执行前                                          | PreToolUse 内部钩子（`call-runner.ts:375`） | 高危可 deny 硬拦，其余只附建议                                                     |
-| 方案批准 | ExitPlanMode 调用前（批准框弹出之前）                    | PreToolUse 内部钩子（`call-runner.ts:375`，先于 `:450` 权限批准流） | reject→deny 硬拦且携带 `permissionDecisionReasonSource: "plan_approval_feedback"`：批准框不出，驳回意见经 followUpUserInput→steer 成为真实 user message，模型**同轮修订重提**（2026-12-05 用户裁决）；重提=新签名重新深审，深审预算耗尽后 fail-open 弹批准框；approve/advise→放行+建议回注 |
+| 方案批准 | ExitPlanMode 调用前（批准框弹出之前）                    | PreToolUse 内部钩子（`call-runner.ts:375`，先于 `:450` 权限批准流） | reject→deny 硬拦且携带 `permissionDecisionReasonSource: "plan_approval_feedback"`：批准框不出，驳回意见经 followUpUserInput→steer 成为真实 user message，模型**同轮修订重提**（2026-12-05 用户裁决）；重提=新签名去重按新方案重审，深审预算耗尽后 fail-open 弹批准框；approve/advise→放行+建议回注 |
+| 子代理派发 | Agent 工具调用前                                          | PreToolUse 内部钩子（toolName=Agent）       | 深审派发范围/模型/任务匹配度；reject→deny 派发（模型自己干或改派），approve/advise→放行+建议回注 |
+| 完成声明 | TodoWrite 输入全 completed 前                             | PreToolUse 内部钩子（toolName=TodoWrite 且 todos 非空全 completed） | 深审完成声明对照用户真实需求；reject→deny 该次更新（完成声明不落账，模型继续干）；approve/advise→放行+建议回注 |
+| 无进展 | 跨签名连续失败达阈值（同签名连败层的互补层）              | PostToolUseFailure 内部钩子                 | 快判方向是否可行；只附建议（工具已失败，无从拦截） |
 | 回复前 | 模型不再调工具、准备结束本轮                            | Stop 内部钩子（`turn-stop.ts:214`）         | reject 与 advise 都 block + 非空 reason 续跑（advise 不 block 就永远到不了主模型） |
 | 连败   | 同一签名**连续**失败达阈值（同签名成功即清零）          | PostToolUseFailure + PostToolUse 内部钩子   | 附建议                                                                             |
 | 主动   | 主模型对方案/审核点没把握时自报（关键路径由主模型识别） | `ConsultAdvisor` 工具（§3.7）               | 判定+建议作为工具结果返回主模型                                                    |
@@ -43,7 +46,7 @@
 - 计次口径是 **model step**（`state.modelStepCount`），不是工具调用数。
 - 阶段结论的判定：权威历史里最后一条 assistant 消息的可见文本，去空白后 ≥ `ADVISOR_CONCLUSION_MIN_CHARS`（200 字符）即算；思维链不算，附件条跳过，工具调用不影响判定。周期优先于阶段结论；第 0 步没有「上一步」，两个条件都不成立。
 - 步级门控用 `turn-loop.ts:133` 的 `collectionReason`：Stop 续跑、流恢复、模型降级、排队重试、上下文超限恢复等重发同一份输入的路径**不触发**，避免重复咨询与重复附件。
-- 工具级谓词读载荷里的实时 `riskLevel` / `sideEffectScope`（`hook-flow.ts:33-35`），不硬编码工具名单。`riskLevel ≥ high` 或 `scope ∈ {git, system}` 才进入咨询候选；Edit/Write 只是 medium/workspace，不默认触发。**方案批准层不看 risk/scope 谓词**，命中 `EXIT_PLAN_MODE_TOOL_NAME` 即触发（两者共用 PreToolUse 回调，按 toolName 分流：plan→deep 档，高危→fast 档）。
+- 工具级谓词读载荷里的实时 `riskLevel` / `sideEffectScope`（`hook-flow.ts:33-35`），不硬编码工具名单。`riskLevel ≥ high` 或 `scope ∈ {git, system}` 才进入咨询候选；Edit/Write 只是 medium/workspace，不默认触发。**承诺型节点不看 risk/scope 谓词**：方案批准（`EXIT_PLAN_MODE_TOOL_NAME`）、子代理派发（toolName=Agent）、完成声明（toolName=TodoWrite 且 todos 非空全 completed）命中即触发，共用 PreToolUse 回调按 toolName 分流（三者→deep 档，高危→fast 档）。**无进展层**：跨签名连续失败计数 `stuckCount`，任一工具成功即清零；达阈值（4）触发快判方向审阅，咨询尝试（非 skipped 终态）后清零，签名命名空间 `stuck:<signature>`。
 - 流式工具在流中就已执行（`streaming-tool-coordinator.ts:138-142`），所以工具级拦截只能靠 PreToolUse 钩子，步级接缝拦不住本步工具。
 
 ### 3.2 防高频治理（全部规则前置，零 token）
@@ -51,7 +54,7 @@
 按顺序过，任一不过即跳过：记数 + 记 info 日志（`advisor.consult.skipped`），**不发顾问事件**（2026-12-05 用户裁决：skipped 事件曾全量进弹框刷屏，跳过只留日志定位）。
 
 1. 谓词命中（见上）。
-2. 签名去重：`toolName + stableJson(input)`，口径照 `model-anomaly.ts:111-115`；同一签名**已判过**（拿到可解析判定）不再问——失败的咨询没有判过，不登记签名，同一签名可以重试。方案批准层的签名含 plan 全文：改一版计划=新签名可重审；同一份方案原样重提=跳过咨询但批准框照常弹（fail-open）。
+2. 签名去重：`toolName + stableJson(input)`，口径照 `model-anomaly.ts:111-115`；同一签名**已判过**（拿到可解析判定）不再问——失败的咨询没有判过，不登记签名，同一签名可以重试。方案批准层的签名含 plan 全文：改一版计划=新签名可重审；同一份方案原样重提=跳过咨询但批准框照常弹（fail-open）。无进展层用独立命名空间 `stuck:<signature>`（咨询尝试后清零计数）。
 3. 批内一次：并行批用批级租约，一批只咨询一次。
 4. 增量阈值：距上次咨询新增不足 **2000 token** 跳过（`estimateRuntimeEntryTokens`）。**仅快判**——深审豁免（2026-12-05 dev 实测：最终回复不足 2000 token 曾把 deep/stop 挡在 min-new-tokens，回复前把关仍不运行）。
 5. 冷却：距上次咨询不足 **3 个 model step** 跳过。**仅快判**——深审豁免（同上；深审防重复靠独立预算 + `stopHookActive`/签名去重）。
@@ -62,8 +65,8 @@
 
 | 档   | 用于             | 推理档                   | 输出上限    | 输出形态            |
 | ---- | ---------------- | ------------------------ | ----------- | ------------------- |
-| 快判 | 步级周期、工具级 | low（或 catalog 最低档） | 2048 token  | 判定 + 一句理由     |
-| 深审 | 回复前、连败、方案批准 | high                | 16384 token | 三段式建议，≤300 词 |
+| 快判 | 步级周期、工具级、无进展 | low（或 catalog 最低档） | 2048 token  | 判定 + 一句理由     |
+| 深审 | 回复前、连败、方案批准、子代理派发、完成声明 | high                | 16384 token | 三段式建议，≤300 词 |
 
 - 顾问系统提示词**只有一份且会话内字节不变**；档位与输出形态指令放在**每次咨询的尾部 prompt**。
 - 输出上限是"帽子"非预留：扩帽不增基础成本（按实际生成计费），只防截断；实际仍被 `resolveAdvisorMaxOutputTokens` 按模型 max 与剩余窗口封顶。快判 150→400（判定 JSON 写不完）→1024（实机 7 条 out 顶到 400 被 `length` 截断）→**2048**（用户定）；深审 2048→4096→**16384**（用户定，给长思考+三段式建议留足余量）。解析器另兼容截断回复：完整 JSON 解析失败时按 `"verdict":"…"` 键值 salvage，理由等字段只取完整引号串（§5.2 之外的呈现侧契约，见 prompt.ts）。

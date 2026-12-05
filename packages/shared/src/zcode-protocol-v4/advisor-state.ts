@@ -6,7 +6,7 @@
 // 规格见 docs/custom/advisor.md（§4 状态所有者、§5.3 顾问事件与状态行）。
 import { z } from "zod";
 
-/** 咨询触发层：步级周期/阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教、方案批准把关。 */
+/** 咨询触发层：步级周期/阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教、方案批准把关、子代理派发把关、完成声明把关、无进展介入。 */
 export const advisorConsultTriggerSchema = z.enum([
   "step",
   "periodic",
@@ -15,10 +15,13 @@ export const advisorConsultTriggerSchema = z.enum([
   "failure",
   "active",
   "plan",
+  "subagent",
+  "todo",
+  "stuck",
 ]);
 export type AdvisorConsultTrigger = z.infer<typeof advisorConsultTriggerSchema>;
 
-/** 两档响应：快判（步级/工具级）与深审（回复前/连败/方案批准）。 */
+/** 两档响应：快判（步级/工具级/无进展）与深审（回复前/连败/方案批准/子代理派发/完成声明）。 */
 export const advisorConsultTierSchema = z.enum(["fast", "deep"]);
 export type AdvisorConsultTier = z.infer<typeof advisorConsultTierSchema>;
 

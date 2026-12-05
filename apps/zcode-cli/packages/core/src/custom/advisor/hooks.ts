@@ -39,6 +39,20 @@ const ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS = 1_800_000;
 const ADVISOR_PLAN_EXIT_QUESTION =
   "The agent submitted its implementation plan via ExitPlanMode; the user approval dialog opens only after this review. Audit the plan in full against the user's actual requirements: check coverage, risks, missing steps and acceptance criteria, and judge whether it is ready. Reject with concrete gaps if not.";
 
+/** 子代理派发深审的问题词：审派发范围/模型/任务是否匹配用户真实需求。 */
+const ADVISOR_SUBAGENT_QUESTION =
+  "The agent is about to dispatch a subagent. Judge whether the delegation matches the user's actual requirements: right scope, right toolset, or whether the agent should do the work itself. Reject with concrete gaps if the delegation is wrong.";
+
+/** 完成声明深审的问题词：对照用户真实需求核验「全部完成」声明。 */
+const ADVISOR_TODO_QUESTION =
+  "The agent is about to mark ALL todos completed. Verify the claim against the user's actual requirements: is every requirement genuinely satisfied and verifiable? Reject with concrete gaps if anything is unverified or incomplete.";
+
+/**
+ * 跨签名连续失败达到该次数才做无进展快判（同签名连败层阈值 2 在先，此层是互补层：
+ * 换着法子失败时同签名计数永不达标，由本层兜住）。
+ */
+const ADVISOR_STUCK_THRESHOLD = 4;
+
 /** 已经注册过顾问钩子的 runner；防止同一个 runner 重复注册。 */
 const registeredRunners = new WeakSet<object>();
 
@@ -163,9 +177,12 @@ async function clearAdvisorFailureCount(
   if (input.hookEventName !== HookEventName.PostToolUse) return undefined;
   const settings = await readAdvisorSettings();
   if (!settings?.enabled) return undefined;
-  advisorRuntimeState(runtime).failureCounts.delete(
+  const state = advisorRuntimeState(runtime);
+  state.failureCounts.delete(
     `failure:${buildAdvisorToolCallSignature(input.toolName, input.toolInput)}`,
   );
+  // 任一工具成功都证明方向仍在推进，无进展计数清零。
+  state.stuckCount = 0;
   return undefined;
 }
 
@@ -189,20 +206,36 @@ async function runPreToolUseAdvisor(
   // （turn-control 反馈分支）；深审预算耗尽后 fail-open 弹批准框。
   // 签名含 plan 全文：新方案=新签名可重审，原样重提=签名去重跳过但批准框照常弹。
   const isPlanExit = input.toolName === EXIT_PLAN_MODE_TOOL_NAME;
+  // 子代理派发是大承诺（成本+方向），完成声明是对用户的最高承诺：两者与方案批准同为深审把关。
+  const isSubagentDispatch = input.toolName === "Agent";
+  const isTodoCompleteClaim =
+    input.toolName === "TodoWrite" && advisorTodoClaimIsComplete(input.toolInput);
+  const isCommitmentGate = isPlanExit || isSubagentDispatch || isTodoCompleteClaim;
   const outcome = await runAdvisorConsult(runtime, settings, {
     abortSignal: signal,
     batchKey: `${input.turnId ?? "turn"}:${state.currentModelStep}`,
     // 主模型取步级接缝同步的镜像；钩子输入里没有模型字段（审查缺陷 5）。
     mainModel: state.currentMainModel,
     modelStep: state.currentModelStep,
-    predicateMatched: isPlanExit || isAdvisorHighRiskTool(input.riskLevel, input.sideEffectScope),
+    predicateMatched:
+      isCommitmentGate || isAdvisorHighRiskTool(input.riskLevel, input.sideEffectScope),
     question: isPlanExit
       ? ADVISOR_PLAN_EXIT_QUESTION
-      : `The agent is about to run the tool "${input.toolName}". Judge whether this call should proceed.`,
+      : isSubagentDispatch
+        ? ADVISOR_SUBAGENT_QUESTION
+        : isTodoCompleteClaim
+          ? ADVISOR_TODO_QUESTION
+          : `The agent is about to run the tool "${input.toolName}". Judge whether this call should proceed.`,
     sessionId,
     signature: buildAdvisorToolCallSignature(input.toolName, input.toolInput),
-    tier: isPlanExit ? "deep" : "fast",
-    trigger: isPlanExit ? "plan" : "tool",
+    tier: isCommitmentGate ? "deep" : "fast",
+    trigger: isPlanExit
+      ? "plan"
+      : isSubagentDispatch
+        ? "subagent"
+        : isTodoCompleteClaim
+          ? "todo"
+          : "tool",
     turnId: input.turnId,
   });
   if (outcome.verdict === "reject") {
@@ -269,7 +302,11 @@ async function runStopAdvisor(
   return undefined;
 }
 
-/** 连败：同一签名连续失败达阈值后的深审，只附建议。 */
+/**
+ * 连败：同一签名连续失败达阈值后的深审；无进展：跨签名连续失败达阈值后的快判。
+ * 两层共用失败钩子，各自独立阈值、命名空间与档位（同签名连败 2 次深审在先，
+ * 换着法子失败时同签名计数永不达标，无进展层在跨签名累计 4 次时兜住方向审阅）。
+ */
 async function runFailureAdvisor(
   runtime: AgentRuntimeInternal,
   sessionId: SessionId,
@@ -280,36 +317,63 @@ async function runFailureAdvisor(
   const settings = await readAdvisorSettings();
   if (!settings?.enabled) return undefined;
   const state = advisorRuntimeState(runtime);
-  // 连败用独立命名空间：同一签名的工具级快判已经问过，不该把连败深审一起挡掉。
-  const signature = `failure:${buildAdvisorToolCallSignature(input.toolName, input.toolInput)}`;
+  // 连败层用独立命名空间：同一签名的工具级快判已经问过，不该把连败深审一起挡掉。
+  const rawSignature = buildAdvisorToolCallSignature(input.toolName, input.toolInput);
+  const signature = `failure:${rawSignature}`;
   const failureCount = (state.failureCounts.get(signature) ?? 0) + 1;
   state.failureCounts.set(signature, failureCount);
-  if (failureCount < ADVISOR_FAILURE_THRESHOLD) {
-    await emitAdvisorSkip(runtime, sessionId, "deep", "failure", "failure-threshold");
+  state.stuckCount += 1;
+  const contexts: string[] = [];
+  let consulted = false;
+  if (failureCount >= ADVISOR_FAILURE_THRESHOLD) {
+    const outcome = await runAdvisorConsult(runtime, settings, {
+      abortSignal: signal,
+      // 主模型取步级接缝同步的镜像；钩子输入里没有模型字段（审查缺陷 5）。
+      mainModel: state.currentMainModel,
+      modelStep: state.currentModelStep,
+      predicateMatched: true,
+      question: `The tool "${input.toolName}" has failed ${failureCount} times in a row (${truncateForPrompt(input.error.message)}). Advise how to proceed.`,
+      sessionId,
+      signature,
+      tier: "deep",
+      trigger: "failure",
+      turnId: input.turnId,
+    });
+    if (outcome.state !== "skipped") consulted = true;
+    if (outcome.adviceText) contexts.push(outcome.adviceText);
+  }
+  if (state.stuckCount >= ADVISOR_STUCK_THRESHOLD) {
+    const outcome = await runAdvisorConsult(runtime, settings, {
+      abortSignal: signal,
+      mainModel: state.currentMainModel,
+      modelStep: state.currentModelStep,
+      predicateMatched: true,
+      question: `The agent has had ${state.stuckCount} tool failures in a row across different calls (${truncateForPrompt(input.error.message)}). Judge whether the current approach is viable or must change direction.`,
+      sessionId,
+      signature: `stuck:${rawSignature}`,
+      tier: "fast",
+      trigger: "stuck",
+      turnId: input.turnId,
+    });
+    // 咨询尝试（含不可用）即清零计数，budget 跳过（skipped）时保留计数让下一次失败重试。
+    if (outcome.state !== "skipped") {
+      consulted = true;
+      state.stuckCount = 0;
+    }
+    if (outcome.adviceText) contexts.push(outcome.adviceText);
+  }
+  if (!consulted && contexts.length === 0) {
+    const tier = failureCount >= ADVISOR_FAILURE_THRESHOLD ? "deep" : "fast";
+    await emitAdvisorSkip(runtime, sessionId, tier, "failure", "failure-threshold");
     return undefined;
   }
-  const outcome = await runAdvisorConsult(runtime, settings, {
-    abortSignal: signal,
-    // 主模型取步级接缝同步的镜像；钩子输入里没有模型字段（审查缺陷 5）。
-    mainModel: state.currentMainModel,
-    modelStep: state.currentModelStep,
-    predicateMatched: true,
-    question: `The tool "${input.toolName}" has failed ${failureCount} times in a row (${truncateForPrompt(input.error.message)}). Advise how to proceed.`,
-    sessionId,
-    signature,
-    tier: "deep",
-    trigger: "failure",
-    turnId: input.turnId,
-  });
-  if (outcome.adviceText) {
-    return {
-      hookSpecificOutput: {
-        additionalContext: outcome.adviceText,
-        hookEventName: HookEventName.PostToolUseFailure,
-      },
-    };
-  }
-  return undefined;
+  if (contexts.length === 0) return undefined;
+  return {
+    hookSpecificOutput: {
+      additionalContext: contexts.join("\n\n"),
+      hookEventName: HookEventName.PostToolUseFailure,
+    },
+  };
 }
 
 /** 跳过只记 info 日志，不发顾问事件（与 consult.ts skipAdvisorConsult 同口径，2026-12-05）。 */
@@ -342,4 +406,12 @@ export function isAdvisorHighRiskTool(
 function truncateForPrompt(value: string): string {
   const trimmed = value.trim();
   return trimmed.length > 400 ? `${trimmed.slice(0, 400)}...` : trimmed;
+}
+
+/** TodoWrite 输入的「全部完成」声明判定：todos 非空且每项 status=completed。 */
+function advisorTodoClaimIsComplete(toolInput: unknown): boolean {
+  const todos = (toolInput as { todos?: Array<{ status?: string }> } | undefined)?.todos;
+  return (
+    Array.isArray(todos) && todos.length > 0 && todos.every((todo) => todo.status === "completed")
+  );
 }

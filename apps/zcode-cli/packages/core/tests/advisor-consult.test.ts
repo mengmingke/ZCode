@@ -837,11 +837,9 @@ describe("advisor hook mapping", () => {
     const toolCall = { id: "call-plan-deny-plain", name: "ExitPlanMode" } as Parameters<
       typeof createPermissionErrorResult
     >[0];
-    const denyResult = createPermissionErrorResult(
-      toolCall,
-      "policy hook rejected this plan",
-      { source: "hook.PreToolUse" },
-    );
+    const denyResult = createPermissionErrorResult(toolCall, "policy hook rejected this plan", {
+      source: "hook.PreToolUse",
+    });
     const routed = withPlanExitDeniedTurnStop(denyResult, {
       mode: "plan",
       planEnabled: true,
@@ -1063,6 +1061,116 @@ describe("advisor hook mapping", () => {
     expect([...state.failureCounts.values()]).toEqual([1]);
     expect(fixture.generateTextCalls).toBe(1);
   });
+
+  it("deep-reviews a subagent dispatch and denies it on reject", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"reject","gap":"scope mismatch","change":"narrow to X","next":"do it inline"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "Agent",
+        toolInput: { description: "explore repo" },
+      }),
+    );
+
+    expect(result.permissionBehavior).toBe("deny");
+    expect(result.hookPermissionDecisionReason).toContain("scope mismatch");
+    expect(result.hookPermissionDecisionReasonSource).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("subagent");
+    expect(lastPayload(fixture.events)?.tier).toBe("deep");
+  });
+
+  it("deep-reviews an all-completed TodoWrite claim and denies it on reject", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"reject","gap":"requirement Y unverified","change":"verify it","next":"keep working"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "TodoWrite",
+        toolInput: { todos: [{ content: "a", status: "completed" }] },
+      }),
+    );
+
+    expect(result.permissionBehavior).toBe("deny");
+    expect(result.hookPermissionDecisionReason).toContain("requirement Y");
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("todo");
+    expect(lastPayload(fixture.events)?.tier).toBe("deep");
+  });
+
+  it("does not consult for a partial TodoWrite update", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "TodoWrite",
+        toolInput: {
+          todos: [
+            { content: "a", status: "completed" },
+            { content: "b", status: "pending" },
+          ],
+        },
+      }),
+    );
+
+    expect(result.permissionBehavior).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(lastSkipLog(fixture)?.skipReason).toBe("predicate");
+  });
+
+  it("fires a fast stuck consult after cross-signature failures and resets on success", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"advise","reason":"change approach"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+    const state = advisorRuntimeState(fixture.runtime);
+
+    for (const command of ["a", "b", "c", "d"]) {
+      await runner.run(postToolUseFailureInput({ command }));
+    }
+
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("stuck");
+    expect(lastPayload(fixture.events)?.tier).toBe("fast");
+    expect(state.stuckCount).toBe(0);
+
+    await runner.run(postToolUseInput());
+    for (const command of ["e", "f", "g"]) {
+      await runner.run(postToolUseFailureInput({ command }));
+    }
+
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(state.stuckCount).toBe(3);
+  });
 });
 
 function preToolUseInput(overrides: {
@@ -1126,7 +1234,7 @@ function postToolUseInput(): HookInput {
   };
 }
 
-function postToolUseFailureInput(): HookInput {
+function postToolUseFailureInput(overrides: { command?: string } = {}): HookInput {
   return {
     cwd: "C:\\workspace",
     error: { message: "command failed", type: "ToolError" },
@@ -1135,7 +1243,7 @@ function postToolUseFailureInput(): HookInput {
     sessionId: "session-advisor",
     timestamp: new Date().toISOString(),
     toolCallId: "call-advisor",
-    toolInput: { command: "rm -rf build" },
+    toolInput: { command: overrides.command ?? "rm -rf build" },
     toolName: "Bash",
     traceId: "trace-advisor",
     turnId: "turn-advisor",

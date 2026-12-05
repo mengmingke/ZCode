@@ -35,6 +35,8 @@ export interface AdvisorRuntimeState {
   judgedSignatures: Set<string>;
   /** 同一签名的连续失败次数（连败介入）；同签名成功即清零。 */
   failureCounts: Map<string, number>;
+  /** 跨签名连续失败次数（无进展介入层）；任一工具成功或无进展咨询发出后清零。 */
+  stuckCount: number;
   /** in-flight 租约：同一时刻只允许一个咨询。 */
   inFlight: boolean;
 }
@@ -50,6 +52,7 @@ export function advisorRuntimeState(runtime: AgentRuntimeInternal): AdvisorRunti
     currentModelStep: 0,
     currentTurnId: undefined,
     failureCounts: new Map(),
+    stuckCount: 0,
     inFlight: false,
     judgedSignatures: new Set(),
     lastConsultModelStep: undefined,
