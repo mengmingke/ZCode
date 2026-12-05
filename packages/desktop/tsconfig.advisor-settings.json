@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "out/advisor-settings",
+    "rootDir": "src/custom/advisor-settings",
+    "lib": ["es2025", "dom"],
+    "types": ["node", "electron"]
+  },
+  "include": ["src/custom/advisor-settings"],
+  "references": [{ "path": "../shared" }]
+}

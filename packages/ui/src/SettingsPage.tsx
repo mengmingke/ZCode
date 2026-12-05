@@ -2083,7 +2083,12 @@ export function SettingsPage({
                               </p>
                             )
                           ) : /* [custom] custom-settings */ ZCODE_CUSTOM_BUILD && activeSection === "custom" ? (
-                            <CustomSettingsSection theme={theme} setTheme={handleFooterThemeChange} />
+                            <CustomSettingsSection
+                              theme={theme}
+                              setTheme={handleFooterThemeChange}
+                              workspacePath={activeWorkspacePath}
+                              workspaceIdentity={activeWorkspaceIdentity}
+                            />
                           ) : activeSection === "appearance" ? (
                             <AppearanceSectionContent
                               isMacDesktop={Boolean(isDesktop && isMacDesktop)}

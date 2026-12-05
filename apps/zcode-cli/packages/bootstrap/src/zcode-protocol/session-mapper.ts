@@ -363,6 +363,13 @@ export function shouldExposeSessionEventToProtocol(event: SessionEvent): boolean
     return false;
   }
 
+  if (event.type === SessionEventType.AdvisorConsult) { // [custom] cli-advisor
+    // 与下面同一个 seam、同一个理由：顾问事件在 v4 面已有权威投影（advisor 状态键），
+    // v3 mapper 不消费顾问状态；新类型不会被 v3 拒收（mapSessionEventType 的 default 落到
+    // session.updated，其 payload 是宽松的 jsonObjectSchema），所以这纯粹是带宽与语义干净。
+    return false;
+  }
+
   if (event.type === SessionEventType.DynamicWorkflowRunProgress) {
     // 与上面同一个 seam、同一个理由：workflow run 事件对 v3 完全同构——v4 面已有权威投影
     // （workflowRuns 状态键），v3 mapper 不消费这些内部状态，继续透出只是把每个节点相位

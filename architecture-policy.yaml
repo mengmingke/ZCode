@@ -2082,7 +2082,7 @@ modules:
   - id: custom-settings
     roots: [packages/ui/src/custom/custom-settings]
     managed: true
-    requires: [liquid-glass-theme, pet-settings-protocol, shared, ui]
+    requires: [advisor-settings-protocol, liquid-glass-theme, pet-settings-protocol, shared, ui]
     publicEntrypoints:
       - packages/ui/src/custom/custom-settings/index.ts
       - packages/ui/src/custom/custom-settings/contract.ts
@@ -2105,6 +2105,40 @@ modules:
       - packages/desktop/src/custom/windows-git-discovery/index.ts
       - packages/desktop/src/custom/windows-git-discovery/contract.ts
     layers: {adapters: .}
+  # [custom] advisor-settings-protocol
+  - id: advisor-settings-protocol
+    roots: [packages/shared/src/custom/advisor-settings]
+    managed: true
+    requires: []
+    publicEntrypoints: [packages/shared/src/custom/advisor-settings/contract.ts]
+    layers: {contract: .}
+  # [custom] desktop-advisor-settings
+  - id: desktop-advisor-settings
+    roots: [packages/desktop/src/custom/advisor-settings]
+    managed: true
+    requires: [advisor-settings-protocol, shared]
+    publicEntrypoints:
+      - packages/desktop/src/custom/advisor-settings/index.ts
+      - packages/desktop/src/custom/advisor-settings/contract.ts
+    layers: {adapters: .}
+  # [custom] advisor-card
+  - id: advisor-card
+    roots: [packages/ui/src/custom/advisor-card]
+    managed: true
+    requires: [shared, ui]
+    publicEntrypoints:
+      - packages/ui/src/custom/advisor-card/index.ts
+      - packages/ui/src/custom/advisor-card/contract.ts
+    layers: {ui: .}
+  # [custom] cli-advisor
+  - id: cli-advisor
+    roots: [apps/zcode-cli/packages/core/src/custom/advisor]
+    managed: true
+    requires: [shared, tool-discovery, zcode-cli]
+    publicEntrypoints:
+      - apps/zcode-cli/packages/core/src/custom/advisor/index.ts
+      - apps/zcode-cli/packages/core/src/custom/advisor/contract.ts
+    layers: {app: .}
 
 global:
   # 临时时间戳（2026-09-10）：unmanaged-new-file 只约束此日期之后首次入库的文件。
@@ -2698,3 +2732,9 @@ exceptions:
     paths:
       - packages/ui/src/lib/desktopUpdateMenu.ts
     reason: 自定义分支只给本文件的 shouldShowDesktopUpdateEntry 增加一个编译期开关参数，让自定义构建不露出"检查更新"入口（docs/custom/no-auto-update.md）。不新增模块边界或状态 owner；接管整个 ui 未受管模块不在本次范围内。
+  - id: advisor-v4-state-reducer-new-files # [custom] cli-advisor
+    rule: unmanaged-new-file
+    paths:
+      - packages/shared/src/zcode-protocol-v4/advisor-state.ts
+      - packages/shared/src/zcode-protocol-v4/advisor-reducer.ts
+    reason: 顾问状态键的类型常量与归约纯函数（docs/custom/advisor.md 5.3），被同目录的 snapshot.ts、delta.ts 与 index.ts 桶导出按相对路径引用；归约只依赖 zod，是确定性纯函数，不新增状态 owner 或模块边界。放进自定义目录会让这三条官方接缝的导入变成跨目录相对路径，同步时更容易错位；接管整个 zcode-protocol-v4 不在本次范围内。

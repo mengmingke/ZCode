@@ -1175,12 +1175,33 @@ export interface TaskUsageQueryResult {
   inputBaselineBySource: Record<string, number>;
 }
 
+// [custom] cli-advisor: 顾问用量按会话单列查询的输入。
+export interface AdvisorUsageQueryInput {
+  sessionID: SessionId;
+}
+
+// [custom] cli-advisor: 顾问用量单列结果；字段与任务级口径一致，但没有 inputBaselineBySource
+// （顾问行的 input 是独立完整 prompt，不共享主会话前缀基线）。
+export interface AdvisorUsageQueryResult {
+  sessionID: SessionId;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  modelRequestCount: number;
+  modelErrorCount: number;
+}
+
 export interface UsageStorePort {
   recordModelUsage(input: ModelUsageRecord): Promise<void>;
   upsertTurnUsage(input: TurnUsageRecord): Promise<void>;
   upsertToolUsage(input: ToolUsageRecord): Promise<void>;
   queryAppUsage(input: AppUsageQueryInput): Promise<AppUsageQueryResult>;
   queryTaskUsage(input: TaskUsageQueryInput): Promise<TaskUsageQueryResult>;
+  // [custom] cli-advisor: 顾问用量单列查询；可选方法，避免打断其它实现者与测试替身。
+  queryAdvisorUsage?(input: AdvisorUsageQueryInput): Promise<AdvisorUsageQueryResult>;
 }
 
 export interface LocalSettingStorePort {

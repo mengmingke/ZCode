@@ -684,6 +684,9 @@ export const MEMORY_ONLY_EVENT_TYPES = new Set<string>([
   // （兜底分支同样保留），而是每次冷恢复刷一条 unclassified 诊断，把"真的漏了词汇表"这个
   // 信号淹掉。
   SessionEventType.DynamicWorkflowRunProgress,
+  // 顾问咨询：出回合追加的会话事件（无 turnId），durable transcript（message/part）
+  // 同样从不合成它，所以它与 DynamicWorkflowRunProgress 同类——memory-only 权威。
+  SessionEventType.AdvisorConsult, // [custom] cli-advisor
   SessionEventType.TargetChanged,
   SessionEventType.RewindTriggered,
   SessionEventType.TurnExecutionModelFallback,

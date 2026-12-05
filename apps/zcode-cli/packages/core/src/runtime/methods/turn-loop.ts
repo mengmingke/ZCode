@@ -64,6 +64,8 @@ import {
 } from "./turn-output-token-continuation.js";
 import { recordSessionFeatureFromToolSearchExposure } from "../session-features/contract.js";
 import { recordPromptSnapshot } from "../helpers/prompt-snapshot.js";
+// [custom] cli-advisor
+import { runAdvisorStepConsult } from "../../custom/advisor/index.js";
 
 export async function runRegularTurnLoop(
   this: AgentRuntimeInternal,
@@ -206,6 +208,22 @@ export async function runRegularTurnLoop(
       state.turnTraceContext,
       state.turnAbortSignal,
     );
+    // [custom] cli-advisor
+    // 顾问绝不拦住主任务：整段包 try/catch，接缝自身的异常（钩子注册、结论判定、附件追加）
+    // 也只记 warn，不冒到轮次（审查缺陷 3）。关闭时 runAdvisorStepConsult 同步返回 undefined，
+    // 这里不引入任何 await 边界。
+    try {
+      const advisorConsult = runAdvisorStepConsult(this, state, collectionReason);
+      if (advisorConsult) await advisorConsult;
+    } catch (error) {
+      this.logger?.warn("Advisor step consultation failed open", {
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "advisor.step.failed_open",
+        module: "core.runtime",
+        sessionId: this.sessionId,
+        status: "failed",
+      });
+    }
     const requestEntries = [...state.turnRequestState.entries];
     const prepared = prepareRuntimeProviderRequest(this, {
       model: state.model,

@@ -23,6 +23,8 @@ import {
   resolveRuntimeDynamicWorkflowToolsIncluded,
 } from "./tool-allowlist.js";
 import { isStaleBranchRuntimeTaskEvent } from "../methods/runtime-command-generation.js";
+// [custom] cli-advisor
+import { createAdvisorHookRunner, registerAdvisorHooks } from "../../custom/advisor/index.js";
 import { resolveEnabledProjectMemoryRoot } from "./project-memory.js";
 import { sessionHasLoadedSkill } from "../../agent/loaded-skills.js";
 import { sessionControlForRuntime } from "../../tool/session-control/contract.js";
@@ -127,6 +129,11 @@ function createRuntimeHookRunner(
           workspaceHookSnapshot: deps.workspaceHookSnapshot,
         })
       : undefined);
+
+  // [custom] cli-advisor
+  hookRunner = registerAdvisorHooks(runtime, sessionId, hookRunner, () =>
+    createAdvisorHookRunner(runtime),
+  );
 
   if (!deps.sessionMailboxPort) {
     return hookRunner;

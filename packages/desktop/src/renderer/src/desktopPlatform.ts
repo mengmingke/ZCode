@@ -8,6 +8,8 @@ import {
   type IPlatformService,
 } from "@zcode/shared";
 
+import type { AdvisorSettingsPort } from "@zcode/shared"; // [custom] desktop-advisor-settings
+
 import { desktopBrowserPlatformBridge } from "./desktopBrowserPlatformBridge.js";
 import { registerAppControlNavigationHandler } from "#src/app-control-navigation/renderer.js";
 import { createDesktopPluginSandboxPlatform } from "./plugin-sandbox/desktopPluginSandboxPlatform.js";
@@ -15,6 +17,12 @@ import { createDesktopPluginSandboxPlatform } from "./plugin-sandbox/desktopPlug
 export function createDesktopPlatform(options: {
   isLocalDevelopmentRuntime: boolean;
 }): IPlatformService {
+  // [custom] desktop-advisor-settings
+  // window.zcode 的全局类型声明在 @zcode/client（packages/client/src/globals.d.ts），本模块不改动该文件；
+  // 这里按顾问端口形状窄化读取，避免依赖未声明的全局属性。
+  const advisorSettingsPort = (
+    window as unknown as { zcode?: { advisorSettings?: AdvisorSettingsPort } }
+  ).zcode?.advisorSettings;
   return {
     onAppControlNavigation: (handler) =>
       registerAppControlNavigationHandler(
@@ -30,6 +38,7 @@ export function createDesktopPlatform(options: {
         crypto.randomUUID(),
       ),
     ...(ZCODE_CUSTOM_BUILD && window.zcode.petSettings ? { petSettings: window.zcode.petSettings } : {}), // [custom] desktop-pet-settings
+    ...(ZCODE_CUSTOM_BUILD && advisorSettingsPort ? { advisorSettings: advisorSettingsPort } : {}), // [custom] desktop-advisor-settings
     canSelectFilePath: true,
     canOpenLocalFiles: true,
     pluginSandbox: createDesktopPluginSandboxPlatform(),

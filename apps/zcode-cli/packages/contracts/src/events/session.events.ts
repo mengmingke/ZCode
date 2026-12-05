@@ -150,6 +150,8 @@ export const SessionEventType = {
   // 命名刻意带 dynamic_：legacy `Workflow` 工具的 script run 事件（workflow_started /
   // workflow_completed，script-workflow-runtime.ts）是另一套日志，同名会真的混淆。
   DynamicWorkflowRunProgress: "dynamic_workflow_run_progress",
+  // 顾问（advisor）咨询：出回合追加（无 turnId），冷恢复归类 MEMORY_ONLY；v4 归约成 advisor 状态键。 // [custom] cli-advisor
+  AdvisorConsult: "advisor_consult",
   PermissionRequested: "permission_requested",
   PluginInstallRequested: "plugin_install_requested",
   PluginInstallResolved: "plugin_install_resolved",
@@ -1088,6 +1090,58 @@ export interface DynamicWorkflowRunProgressPayload {
   launchInputId?: string;
 }
 
+/** 顾问咨询的触发层：步级周期 / 阶段结论、工具级高危、回复前把关、连败介入。 */ // [custom] cli-advisor
+export type AdvisorConsultTrigger = "step" | "periodic" | "tool" | "stop" | "failure";
+
+/** 两档响应：快判（步级 / 工具级）与深审（回复前 / 连败）。 */
+export type AdvisorConsultTier = "fast" | "deep";
+
+/** 六态：咨询中 / 通过 / 驳回 / 附建议 / 跳过 / 不可用。 */
+export type AdvisorConsultState =
+  | "consulting"
+  | "approved"
+  | "rejected"
+  | "advised"
+  | "skipped"
+  | "unavailable";
+
+/** 顾问判定三态；只有工具级高危的 reject 才映射为硬拦。 */
+export type AdvisorConsultVerdict = "approve" | "reject" | "advise";
+
+/** 顾问用量（与 model_usage 里 query_source='advisor' 的行同口径，不进任务级 totalTokens）。 */
+export interface AdvisorConsultUsage {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  reasoning: number;
+}
+
+/**
+ * 一次顾问咨询的持久化事件。**出回合追加**（`rootTraceContext`，无 turnId）：顾问不属于任何一轮，
+ * 冷恢复因此不能把它插回某轮尾部。v4 归约成 `advisor` 状态键，用户可见性只由该状态键承担
+ * （事件本身在 event-normalizer 里落 stateOnly，不产生 UI 行）。规格见 docs/custom/advisor.md。
+ */
+export interface AdvisorConsultPayload {
+  /** 一次咨询的稳定 id；consulting 与终态事件共用它，投影按它合并。 */
+  consultId: string;
+  sessionId: SessionId;
+  trigger: AdvisorConsultTrigger;
+  tier: AdvisorConsultTier;
+  state: AdvisorConsultState;
+  verdict?: AdvisorConsultVerdict;
+  /** 顾问给出的建议正文；驳回时是修正指令（缺什么、改什么、改完继续）。 */
+  adviceText?: string;
+  /** 顾问自己的思考文本（result.reasoning 拼接），可能缺席。 */
+  reasoningText?: string;
+  /** 实际使用的顾问模型三元组；模型解析失败时缺席。 */
+  model?: { providerId: string; modelId: string; reasoningLevel?: string };
+  durationMs?: number;
+  usage?: AdvisorConsultUsage;
+  /** 跳过或不可用的原因；fail-open 时也记在这里。 */
+  skipReason?: string;
+}
+
 export interface PermissionRequestedPayload {
   approvalMode?: "user-once";
   requestId?: string;
@@ -1409,6 +1463,7 @@ export type SessionEventPayload =
   | BackgroundTaskUpdatedPayload
   | BackgroundTaskCompletedPayload
   | DynamicWorkflowRunProgressPayload
+  | AdvisorConsultPayload // [custom] cli-advisor
   | PermissionRequestedPayload
   | PermissionResolvedPayload
   | PermissionDeniedPayload

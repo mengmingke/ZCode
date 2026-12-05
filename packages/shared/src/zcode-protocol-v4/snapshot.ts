@@ -18,6 +18,7 @@ import { toolCallDisplaySchema } from "./toolDisplay.js";
 
 import { workspaceHookReviewRequestPayloadSchema } from "./workspace-hook-review.js";
 import { workflowRunsStateSchema } from "./workflow-runs.js";
+import { advisorStateSchema } from "./advisor-state.js"; // [custom] cli-advisor
 import { sessionConfigStateSchema, sessionModelTransitionSchema } from "./session-config.js";
 export {
   sessionConfigStateSchema,
@@ -582,6 +583,10 @@ export const conversationSnapshotSchema = z.object({
   // 冷快照必须携带 workflowRuns：漏这一处，刷新/重连后正在跑的 run 会静默消失
   // （详情页因此空白，而 run 本身仍在飞）。optional 同样只服务旧快照 wire 兼容。
   workflowRuns: workflowRunsStateSchema.optional(),
+  // 顾问状态键：顾问事件是出回合追加的（无 turnId），归约成**会话级**状态。
+  // 冷快照必须携带（刷新/重连后咨询记录会静默消失）；optional 只服务旧快照 wire 兼容。
+  // 顾问默认关闭时该键缺席，主会话界面不留任何痕迹。
+  advisor: advisorStateSchema.optional(), // [custom] cli-advisor
   goal: goalStateSchema.nullable(),
   plan: planStateSchema.nullable(),
   // 软门禁(Soft Gate)：additive 字段,必须带 default(null)。

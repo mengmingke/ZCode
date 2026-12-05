@@ -113,6 +113,18 @@ export {
   type DesktopPetUpdate,
   type DesktopPetSettingsPort,
 } from "./custom/pet-settings/contract.js";
+// [custom] advisor-settings-protocol
+export {
+  AdvisorSettingsChannels,
+  advisorSettingsSchema,
+  advisorSettingsUpdateSchema,
+  advisorTierSchema,
+  defaultAdvisorSettings,
+  type AdvisorSettings,
+  type AdvisorSettingsUpdate,
+  type AdvisorSettingsResult,
+  type AdvisorSettingsPort,
+} from "./custom/advisor-settings/contract.js";
 export * from "./errors.js";
 export {
   USER_INSTRUCTIONS_MAX_BYTES,

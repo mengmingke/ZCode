@@ -5,6 +5,8 @@ import { dirname } from "node:path";
 import * as permissionFullAccessRepository from "./repositories/permission-full-access.js";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  AdvisorUsageQueryInput,
+  AdvisorUsageQueryResult,
   CollaborationMode,
   ClaimLegacySessionWorkspaceInput,
   RepairLegacyRemoteSessionWorkspaceInput,
@@ -1005,6 +1007,11 @@ export class SqliteSessionStore
 
   async queryTaskUsage(input: TaskUsageQueryInput): Promise<TaskUsageQueryResult> {
     return usageRepository.queryTaskUsage(this.db, input);
+  }
+
+  // [custom] cli-advisor: 顾问用量单列查询委托。
+  async queryAdvisorUsage(input: AdvisorUsageQueryInput): Promise<AdvisorUsageQueryResult> {
+    return usageRepository.queryAdvisorUsage(this.db, input);
   }
 
   async recordInputHistory(input: {

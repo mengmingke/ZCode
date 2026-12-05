@@ -1,5 +1,9 @@
 import { normalizeGenUiInput } from "@zcode/core";
-import { PERMISSION_FULL_ACCESS_OPTION_ID } from "@zcode/shared/zcode-protocol-v4";
+import {
+  PERMISSION_FULL_ACCESS_OPTION_ID,
+  reduceAdvisorState,
+  type AdvisorConsultEnvelope,
+} from "@zcode/shared/zcode-protocol-v4";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -10,6 +14,7 @@ import { PERMISSION_FULL_ACCESS_OPTION_ID } from "@zcode/shared/zcode-protocol-v
 // compact marker、goal 状态机、fork marker。传输外壳（TopicFrame/subscribe）在后续片。
 import { pluginInstallRequestPayloadSchema } from "@zcode/shared/zcode-protocol-v4";
 import type {
+  AdvisorConsultPayload,
   AssistantFeedbackUpdatedPayload,
   HighspeedMetricsUpdatedPayload,
   CompactLifecyclePayload,
@@ -2127,6 +2132,8 @@ export class ProductProjection {
         return this.onBackgroundTaskLifecycle(event);
       case SessionEventType.DynamicWorkflowRunProgress:
         return this.onDynamicWorkflowRunProgress(event);
+      case SessionEventType.AdvisorConsult: // [custom] cli-advisor
+        return this.onAdvisorConsult(event);
       case SessionEventType.SubagentSpawned:
         return this.onSubagentSpawned(event);
       case SessionEventType.SubagentMessage:
@@ -5680,6 +5687,26 @@ export class ProductProjection {
       });
     }
     return deltas;
+  }
+
+  // ── 顾问咨询：AdvisorConsult → advisor 状态键 ──
+  // 顾问事件是**出回合追加**的（无 turnId），所以它不进任何一轮，只归约成会话级状态键；
+  // 用户可见性由该键承担（事件本身在 event-normalizer 里落 stateOnly，不产生 UI 行）。
+  // 归约本体在 @zcode/shared 的 advisor-reducer（纯函数、幂等）：水位与去重都在那里，
+  // 这里只负责把 contracts 的有界 payload 搬进 shared 的结构化入参，并把差发成键级增量。
+  private onAdvisorConsult(event: SessionEvent): ConversationDelta[] { // [custom] cli-advisor
+    // 先转 contracts 的有界 payload、再赋给 shared 的结构化入参：这行赋值就是"两边形状不漂移"
+    // 的编译期闸（shared 不得反向依赖 contracts，所以入参类型只能结构化定义）。
+    // 序号取事件信封的 sequenceNumber（会话级单调、跨 runtime 稳定）：顾问 payload 不带序号，
+    // 自造的 per-runtime 序号会在 runtime 重启后从 1 重来、被水位闸误判成重放（审查缺陷 2）。
+    const envelope: AdvisorConsultEnvelope = {
+      ...(event.payload as AdvisorConsultPayload),
+      sequence: event.sequenceNumber,
+    };
+    const advisor = reduceAdvisorState(this.snapshot.advisor, envelope);
+    // null = 重放或语义无变化：不产 delta，revision 不抬。
+    if (advisor === null) return [];
+    return [{ op: "state.updated", patch: { advisor } }];
   }
 
   private removeQueueItems(ids: readonly string[]): ConversationDelta[] {

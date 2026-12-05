@@ -1,0 +1,1073 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  HookEventName,
+  SessionEventType,
+  type HookInput,
+  type ModelRequest,
+  type ModelResult,
+  type SessionEvent,
+  type TraceContext,
+} from "@zcode/contracts";
+import { defaultAdvisorSettings, type AdvisorSettings } from "@zcode/shared";
+import { createInMemoryHookRunner } from "../src/hooks/index.js";
+import type { AgentRuntimeInternal } from "../src/runtime/internal.js";
+import {
+  createRuntimeAssistantEntry,
+  type RuntimeAttachmentEntry,
+  type RuntimeMessageEntry,
+} from "../src/agent/message-history.js";
+import type { RegularTurnLoopState } from "../src/runtime/methods/turn-loop-state.js";
+import {
+  advisorRuntimeState,
+  buildAdvisorProjection,
+  parseAdvisorVerdict,
+  registerAdvisorHooks,
+  runAdvisorConsult,
+  runAdvisorStepConsult,
+  type AdvisorConsultRequest,
+} from "../src/custom/advisor/index.js";
+import { createTestModelFactory } from "./test-runtime-model.js";
+
+const createdDirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of createdDirs.splice(0)) {
+    await rm(dir, { force: true, recursive: true });
+  }
+  delete process.env.ZCODE_STORAGE_DIR;
+});
+
+function emptyUsage() {
+  return {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+  };
+}
+
+function advisorSettings(overrides: Partial<AdvisorSettings> = {}): AdvisorSettings {
+  return {
+    ...defaultAdvisorSettings,
+    enabled: true,
+    cooldownSteps: 0,
+    minNewTokens: 0,
+    model: { providerId: "zhipu", modelId: "glm-5.3", reasoningLevel: "high" },
+    ...overrides,
+  };
+}
+
+interface AdvisorFixture {
+  addEntries: ReturnType<typeof vi.fn>;
+  /** 权威历史：测试可以往里追加，模拟「历史只追加」。 */
+  entries: RuntimeMessageEntry[];
+  events: SessionEvent[];
+  generateTextCalls: number;
+  modelFactoryCalls: number;
+  reasoningLevels: string[];
+  runtime: AgentRuntimeInternal;
+  usageFacts: Array<Record<string, unknown>>;
+}
+
+function createAdvisorFixture(
+  options: {
+    /** 前 N 次 appendEvent 抛错：模拟事件库不可用（appendEvent 在 events.ts 明确 rethrow）。 */
+    appendEventFailures?: number;
+    /** 借用历史抛错：模拟投影构造失败。 */
+    borrowEntriesError?: Error;
+    entries?: RuntimeMessageEntry[];
+    generateText?: (request: ModelRequest) => Promise<ModelResult>;
+    mainModel?: { providerId: string; modelId: string };
+    /** 会话选择拿不到主模型：钩子镜像与会话选择都缺时必须跳过，绝不能自审。 */
+    mainModelUnknown?: boolean;
+    modelFactoryError?: Error;
+    /** 用量库写入抛错：recordModelUsageFact 自己吞掉并记 warn，判定照常保留。 */
+    recordUsageError?: Error;
+    /** 记账函数自身抛错（读 sessionStore 就失败）：必须由顾问外层 try 兜成 unavailable。 */
+    sessionStoreAccessError?: Error;
+  } = {},
+): AdvisorFixture {
+  const events: SessionEvent[] = [];
+  const usageFacts: Array<Record<string, unknown>> = [];
+  const reasoningLevels: string[] = [];
+  const addEntries = vi.fn();
+  const entries = options.entries ?? [createRuntimeAssistantEntry("hello")];
+  let appendFailuresLeft = options.appendEventFailures ?? 0;
+  const fixture: AdvisorFixture = {
+    addEntries,
+    entries,
+    events,
+    generateTextCalls: 0,
+    modelFactoryCalls: 0,
+    reasoningLevels,
+    runtime: undefined as unknown as AgentRuntimeInternal,
+    usageFacts,
+  };
+  const modelFactory = createTestModelFactory({
+    generateText: async (request, observation) => {
+      fixture.generateTextCalls += 1;
+      if (observation.model.options.reasoningLevel) {
+        reasoningLevels.push(observation.model.options.reasoningLevel);
+      }
+      if (options.generateText) return options.generateText(request);
+      return {
+        text: '{"verdict":"approve","reason":"looks fine"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      };
+    },
+    reasoningLevels: ["low", "high"],
+  });
+  const runtime = {
+    sessionId: "session-advisor",
+    rootTraceContext: {
+      traceId: "trace-advisor",
+      sessionId: "session-advisor",
+    } as TraceContext,
+    shutdownSignal: new AbortController().signal,
+    config: { toolSearch: { mode: "off" } },
+    sessionFeatures: new Set(),
+    logger: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    messageHistory: {
+      addEntries,
+      borrowReadOnlyRuntimeEntries: () => {
+        if (options.borrowEntriesError) throw options.borrowEntriesError;
+        return entries;
+      },
+    },
+    createEvent: (type: SessionEventType, payload: unknown, traceContext: TraceContext) => ({
+      id: `advisor-event-${events.length}`,
+      payload,
+      sequenceNumber: events.length,
+      sessionId: "session-advisor",
+      timestamp: new Date(),
+      traceId: traceContext.traceId,
+      type,
+    }),
+    appendEvent: async (event: SessionEvent) => {
+      if (appendFailuresLeft > 0) {
+        appendFailuresLeft -= 1;
+        throw new Error("session event store unavailable");
+      }
+      events.push(event);
+    },
+    modelFactory: (input: Parameters<typeof modelFactory>[0]) => {
+      fixture.modelFactoryCalls += 1;
+      if (options.modelFactoryError) throw options.modelFactoryError;
+      return modelFactory(input);
+    },
+    getSessionModelSelection: () =>
+      options.mainModelUnknown
+        ? undefined
+        : (options.mainModel ?? { providerId: "test", modelId: "main-model" }),
+    createModelStatusSink: () => ({
+      publish: async () => {},
+      [Symbol.dispose]: () => {},
+    }),
+    get sessionStore() {
+      if (options.sessionStoreAccessError) throw options.sessionStoreAccessError;
+      return {
+        recordModelUsage: async (fact: Record<string, unknown>) => {
+          if (options.recordUsageError) throw options.recordUsageError;
+          usageFacts.push(fact);
+        },
+        upsertToolUsage: async () => {},
+        upsertTurnUsage: async () => {},
+      };
+    },
+  } as unknown as AgentRuntimeInternal;
+  fixture.runtime = runtime;
+  return fixture;
+}
+
+function baseRequest(
+  overrides: Partial<AdvisorConsultRequest> = {},
+): AdvisorConsultRequest {
+  return {
+    modelStep: 1,
+    predicateMatched: true,
+    question: "Should this proceed?",
+    tier: "fast",
+    trigger: "tool",
+    ...overrides,
+  };
+}
+
+function advisorEvents(events: SessionEvent[]) {
+  return events.filter((event) => event.type === SessionEventType.AdvisorConsult);
+}
+
+function lastPayload(events: SessionEvent[]) {
+  const payloads = advisorEvents(events).map((event) => event.payload as Record<string, unknown>);
+  return payloads.at(-1);
+}
+
+async function enableAdvisorStorage(settings: AdvisorSettings = advisorSettings()): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "zcode-advisor-"));
+  createdDirs.push(dir);
+  await mkdir(join(dir, "cli"), { recursive: true });
+  await writeFile(
+    join(dir, "cli", "advisor.json"),
+    JSON.stringify(settings),
+    "utf8",
+  );
+  process.env.ZCODE_STORAGE_DIR = dir;
+}
+
+describe("advisor gates", () => {
+  it("skips on the predicate gate", async () => {
+    const fixture = createAdvisorFixture();
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ predicateMatched: false }),
+    );
+
+    expect(outcome.state).toBe("skipped");
+    expect(outcome.skipReason).toBe("predicate");
+    expect(lastPayload(fixture.events)?.skipReason).toBe("predicate");
+  });
+
+  it("skips a repeated tool signature", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+    state.judgedSignatures.add("seen");
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ signature: "seen" }),
+    );
+
+    expect(outcome.skipReason).toBe("duplicate-signature");
+  });
+
+  it("skips a batch that already consulted", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+    state.batchLeaseKey = "batch-1";
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ batchKey: "batch-1" }),
+    );
+
+    expect(outcome.skipReason).toBe("batch-lease");
+  });
+
+  it("skips while another consultation is in flight", async () => {
+    const fixture = createAdvisorFixture();
+    advisorRuntimeState(fixture.runtime).inFlight = true;
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest(),
+    );
+
+    expect(outcome.skipReason).toBe("in-flight");
+  });
+
+  it("skips when too few new tokens arrived", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+    state.lastConsultTokens = 1_000_000;
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings({ minNewTokens: 2000 }),
+      baseRequest(),
+    );
+
+    expect(outcome.skipReason).toBe("min-new-tokens");
+  });
+
+  it("skips during the cooldown window", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+    state.lastConsultModelStep = 5;
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings({ cooldownSteps: 3 }),
+      baseRequest({ modelStep: 6 }),
+    );
+
+    expect(outcome.skipReason).toBe("cooldown");
+  });
+
+  it("skips when the turn budget is exhausted", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+    state.turnConsultCount = 3;
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings({ perTurnBudget: 3 }),
+      baseRequest(),
+    );
+
+    expect(outcome.skipReason).toBe("turn-budget");
+  });
+
+  it("skips when the session budget is exhausted", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+    state.sessionConsultCount = 12;
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings({ perSessionBudget: 12 }),
+      baseRequest(),
+    );
+
+    expect(outcome.skipReason).toBe("session-budget");
+  });
+
+  it("skips when the projection did not change", async () => {
+    const entries = [createRuntimeAssistantEntry("hello")];
+    const fixture = createAdvisorFixture({ entries });
+    const state = advisorRuntimeState(fixture.runtime);
+    state.lastProjectionHash = buildAdvisorProjection(entries).hash;
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest(),
+    );
+
+    expect(outcome.skipReason).toBe("projection-unchanged");
+  });
+});
+
+describe("advisor consultation", () => {
+  it("skips when the advisor model equals the main model", async () => {
+    const fixture = createAdvisorFixture({
+      mainModel: { providerId: "zhipu", modelId: "glm-5.3" },
+    });
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest(),
+    );
+
+    expect(outcome.state).toBe("skipped");
+    expect(outcome.skipReason).toBe("same-model");
+    expect(fixture.generateTextCalls).toBe(0);
+  });
+
+  it("falls back to the catalog reasoning level when the configured tier is unknown", async () => {
+    const fixture = createAdvisorFixture();
+
+    await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings({
+        fastTier: { maxOutputTokens: 150, reasoningLevel: "medium" },
+      }),
+      baseRequest({ tier: "fast" }),
+    );
+
+    expect(fixture.reasoningLevels).toEqual(["low"]);
+  });
+
+  it("fails open when the model factory throws and never falls back to the main model", async () => {
+    const fixture = createAdvisorFixture({
+      modelFactoryError: new Error("advisor model unavailable"),
+    });
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest(),
+    );
+
+    expect(outcome.state).toBe("unavailable");
+    // 模型没建出来：按「模型不可用」记账，区别于请求发出后的 request-failed。
+    expect(outcome.skipReason).toBe("model-unavailable");
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(lastPayload(fixture.events)?.state).toBe("unavailable");
+  });
+
+  it("fails open when the model request throws and records advisor usage", async () => {
+    const fixture = createAdvisorFixture({
+      generateText: async () => {
+        throw new Error("provider exploded");
+      },
+    });
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest(),
+    );
+
+    expect(outcome.state).toBe("unavailable");
+    expect(fixture.usageFacts).toHaveLength(1);
+    expect(fixture.usageFacts[0]?.querySource).toBe("advisor");
+    expect(fixture.usageFacts[0]?.status).toBe("error");
+  });
+
+  it("records advisor usage on success", async () => {
+    const fixture = createAdvisorFixture();
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest(),
+    );
+
+    expect(outcome.state).toBe("approved");
+    expect(fixture.usageFacts).toHaveLength(1);
+    expect(fixture.usageFacts[0]?.querySource).toBe("advisor");
+    expect(fixture.usageFacts[0]?.status).toBe("completed");
+  });
+
+  it("emits a consulting event before the terminal state", async () => {
+    const fixture = createAdvisorFixture();
+
+    await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    const states = advisorEvents(fixture.events).map(
+      (event) => (event.payload as Record<string, unknown>).state,
+    );
+    expect(states).toEqual(["consulting", "approved"]);
+  });
+
+  it("skips when the main model identity is unknown", async () => {
+    const fixture = createAdvisorFixture({ mainModelUnknown: true });
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome.state).toBe("skipped");
+    // 「没法比较」不等于「可以自审」：主模型未知时必须跳过。
+    expect(outcome.skipReason).toBe("main-model-unknown");
+    expect(fixture.modelFactoryCalls).toBe(0);
+    expect(fixture.generateTextCalls).toBe(0);
+  });
+
+  it("does not carry a self-made sequence in the payload", async () => {
+    const fixture = createAdvisorFixture();
+
+    await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    const events = advisorEvents(fixture.events);
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      // 序号权威源是事件日志信封；顾问自造的 per-runtime 序号会在重启后从 1 重来。
+      expect((event.payload as Record<string, unknown>).sequence).toBeUndefined();
+      expect(typeof event.sequenceNumber).toBe("number");
+    }
+  });
+
+  it("keeps the in-flight lease of a running consultation when another trigger is skipped", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+    state.inFlight = true;
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome.skipReason).toBe("in-flight");
+    // 跳过路径也会走 finally：不能顺手把另一个正在跑的咨询的租约复位掉。
+    expect(state.inFlight).toBe(true);
+  });
+
+  it("does not register the dedupe signature for a failed consultation", async () => {
+    const fixture = createAdvisorFixture({
+      generateText: async () => {
+        throw new Error("provider exploded");
+      },
+    });
+    const state = advisorRuntimeState(fixture.runtime);
+
+    const first = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ signature: "sig-1" }),
+    );
+
+    expect(first.state).toBe("unavailable");
+    // 失败的咨询没有「判过」，同一签名可以重试。
+    expect(state.judgedSignatures.has("sig-1")).toBe(false);
+
+    // 历史只追加：投影变了才不会被「投影哈希未变」闸挡下。
+    fixture.entries.push(createRuntimeAssistantEntry("more history"));
+
+    const second = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ signature: "sig-1" }),
+    );
+
+    expect(second.state).toBe("unavailable");
+    expect(fixture.generateTextCalls).toBe(2);
+  });
+
+  it("does not register the dedupe signature for an unparseable verdict", async () => {
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: "not json at all",
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const state = advisorRuntimeState(fixture.runtime);
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ signature: "sig-unparseable" }),
+    );
+
+    expect(outcome.skipReason).toBe("unparseable-response");
+    expect(state.judgedSignatures.has("sig-unparseable")).toBe(false);
+  });
+
+  it("registers the dedupe signature once a verdict is parsed", async () => {
+    const fixture = createAdvisorFixture();
+    const state = advisorRuntimeState(fixture.runtime);
+
+    await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest({ signature: "sig-ok" }));
+
+    expect(state.judgedSignatures.has("sig-ok")).toBe(true);
+  });
+
+  it("rolls back the turn budget on a failed request so the stop tier still consults", async () => {
+    let calls = 0;
+    const fixture = createAdvisorFixture({
+      generateText: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("model request failed");
+        return { text: '{"verdict":"approve","reason":"ok"}', finishReason: "stop", usage: emptyUsage() };
+      },
+    });
+    const settings = advisorSettings({ perTurnBudget: 1 });
+    const state = advisorRuntimeState(fixture.runtime);
+
+    const failed = await runAdvisorConsult(fixture.runtime, settings, baseRequest());
+    expect(failed.state).toBe("unavailable");
+    expect(state.turnConsultCount).toBe(0);
+    // 会话预算仍按实际请求计：兜住对不可用顾问模型的重试。
+    expect(state.sessionConsultCount).toBe(1);
+
+    const stop = await runAdvisorConsult(
+      fixture.runtime,
+      settings,
+      baseRequest({ modelStep: 9, tier: "deep", trigger: "stop" }),
+    );
+    expect(stop.state).toBe("approved");
+    expect(state.turnConsultCount).toBe(1);
+  });
+
+  it("rolls back the turn budget on an unparseable verdict", async () => {
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: "no json here",
+        finishReason: "length",
+        usage: emptyUsage(),
+      }),
+    });
+    const state = advisorRuntimeState(fixture.runtime);
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings({ perTurnBudget: 1 }),
+      baseRequest(),
+    );
+
+    expect(outcome.skipReason).toBe("unparseable-response");
+    expect(state.turnConsultCount).toBe(0);
+    expect(state.sessionConsultCount).toBe(1);
+  });
+
+  it("does not roll back another consult's budget when the failure precedes the lease", async () => {
+    const fixture = createAdvisorFixture({ borrowEntriesError: new Error("history unavailable") });
+    const state = advisorRuntimeState(fixture.runtime);
+    state.turnConsultCount = 2;
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome.state).toBe("unavailable");
+    expect(state.turnConsultCount).toBe(2);
+    expect(state.sessionConsultCount).toBe(0);
+  });
+
+  it("fails open when the consulting event cannot be persisted", async () => {
+    const fixture = createAdvisorFixture({ appendEventFailures: 1 });
+    const state = advisorRuntimeState(fixture.runtime);
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome.state).toBe("unavailable");
+    // 请求还没发出就失败：顾问自身故障，不是模型不可用。
+    expect(outcome.skipReason).toBe("internal-error");
+    expect(fixture.generateTextCalls).toBe(0);
+    // in-flight 必须在 finally 复位，否则顾问在本 runtime 内永久静默。
+    expect(state.inFlight).toBe(false);
+    expect(lastPayload(fixture.events)?.state).toBe("unavailable");
+  });
+
+  it("fails open when every event append fails and never throws to the caller", async () => {
+    const fixture = createAdvisorFixture({ appendEventFailures: 10 });
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome.state).toBe("unavailable");
+    expect(outcome.skipReason).toBe("internal-error");
+    expect(fixture.events).toHaveLength(0);
+    expect(advisorRuntimeState(fixture.runtime).inFlight).toBe(false);
+  });
+
+  it("fails open when the projection cannot be built", async () => {
+    const fixture = createAdvisorFixture({ borrowEntriesError: new Error("history unavailable") });
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome.state).toBe("unavailable");
+    expect(outcome.skipReason).toBe("internal-error");
+    expect(fixture.generateTextCalls).toBe(0);
+  });
+
+  it("keeps the verdict when the advisor usage ledger write fails", async () => {
+    const fixture = createAdvisorFixture({ recordUsageError: new Error("usage store down") });
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    // recordModelUsageFact 自己吞掉写入错误并记 warn：不能因为记账丢一份已经到手的判定。
+    expect(outcome.state).toBe("approved");
+    expect(fixture.usageFacts).toHaveLength(0);
+    expect(lastPayload(fixture.events)?.state).toBe("approved");
+  });
+
+  it("fails open when the usage recorder itself throws", async () => {
+    const fixture = createAdvisorFixture({
+      sessionStoreAccessError: new Error("usage recorder broken"),
+    });
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome.state).toBe("unavailable");
+    expect(outcome.skipReason).toBe("request-failed");
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.state).toBe("unavailable");
+  });
+});
+
+describe("advisor verdict parsing", () => {
+  it("parses a complete verdict JSON", () => {
+    const verdict = parseAdvisorVerdict('{"verdict":"advise","reason":"check the diff"}');
+    expect(verdict?.verdict).toBe("advise");
+    expect(verdict?.reason).toBe("check the diff");
+  });
+
+  it("salvages the verdict from a truncated reply but drops the half-written reason", () => {
+    const verdict = parseAdvisorVerdict('{"verdict":"reject","reason":"the command deletes');
+    expect(verdict?.verdict).toBe("reject");
+    expect(verdict?.reason).toBeUndefined();
+  });
+
+  it("salvages a complete reason even when the JSON tail is cut", () => {
+    const verdict = parseAdvisorVerdict('{"verdict":"approve","reason":"looks fine","extra":"cut');
+    expect(verdict?.verdict).toBe("approve");
+    expect(verdict?.reason).toBe("looks fine");
+  });
+
+  it("returns undefined when no verdict key survives the truncation", () => {
+    expect(parseAdvisorVerdict('{"verdict":"appr')).toBeUndefined();
+  });
+});
+
+describe("advisor hook mapping", () => {
+  it("denies a high-risk tool when the advisor rejects it", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"reject","reason":"dangerous rewrite"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(preToolUseInput({ riskLevel: "high" }));
+
+    expect(result.permissionBehavior).toBe("deny");
+    expect(result.hookPermissionDecisionReason).toContain("dangerous rewrite");
+  });
+
+  it("only attaches advice for a non-reject verdict", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"advise","reason":"check the tests"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(preToolUseInput({ riskLevel: "high" }));
+
+    expect(result.permissionBehavior).toBeUndefined();
+    expect(result.additionalContexts.join("\n")).toContain("check the tests");
+  });
+
+  it("does not consult for a medium-risk workspace tool", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(
+      preToolUseInput({ riskLevel: "medium", sideEffectScope: "workspace" }),
+    );
+
+    expect(result.additionalContexts).toEqual([]);
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(lastPayload(fixture.events)?.skipReason).toBe("predicate");
+  });
+
+  it("blocks the stop with a non-empty reason when the advisor rejects", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"reject","gap":"tests are missing","change":"add them","next":"rerun the suite"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(stopInput({ stopHookActive: false }));
+
+    expect(result.stopShouldContinue).toBe(true);
+    expect(result.additionalContexts.join("\n")).toContain("add them");
+  });
+
+  it("does not continue the stop when the reason is empty", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"reject"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(stopInput({ stopHookActive: false }));
+
+    expect(result.stopShouldContinue).toBeUndefined();
+    expect(result.additionalContexts).toEqual([]);
+  });
+
+  it("skips the stop while the stop hook is already active", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(stopInput({ stopHookActive: true }));
+
+    expect(result.stopShouldContinue).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(lastPayload(fixture.events)?.skipReason).toBe("stop-hook-active");
+  });
+
+  it("blocks the stop with the advice itself when the advisor advises", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"advise","gap":"tests are missing","change":"add them","next":"rerun the suite"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(stopInput({ stopHookActive: false }));
+
+    // 官方续跑的充要条件是 block + 非空 reason：advise 只挂 additionalContext 永远到不了主模型。
+    expect(result.stopShouldContinue).toBe(true);
+    expect(result.additionalContexts.join("\n")).toContain("add them");
+  });
+
+  it("skips the hook consult when the main model mirror is unknown", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture({ mainModelUnknown: true });
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    const result = await runner.run(preToolUseInput({ riskLevel: "high" }));
+
+    expect(result.permissionBehavior).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(lastPayload(fixture.events)?.skipReason).toBe("main-model-unknown");
+  });
+
+  it("refuses to self-audit when the mirrored main model equals the advisor model", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+    // 钩子输入里没有模型字段：必须读步级接缝同步的镜像，而不是回退会话选择。
+    advisorRuntimeState(fixture.runtime).currentMainModel = {
+      providerId: "zhipu",
+      modelId: "glm-5.3",
+    };
+
+    const result = await runner.run(preToolUseInput({ riskLevel: "high" }));
+
+    expect(result.permissionBehavior).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(lastPayload(fixture.events)?.skipReason).toBe("same-model");
+  });
+
+  it("clears the failure count after the same signature succeeds", async () => {
+    await enableAdvisorStorage();
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+    const state = advisorRuntimeState(fixture.runtime);
+
+    await runner.run(postToolUseFailureInput());
+    await runner.run(postToolUseFailureInput());
+
+    expect([...state.failureCounts.values()]).toEqual([2]);
+    expect(fixture.generateTextCalls).toBe(1);
+
+    await runner.run(postToolUseInput());
+
+    // 同签名成功一次就不再算「连续失败」，提示词里的 in a row 才与实际计数一致。
+    expect(state.failureCounts.size).toBe(0);
+
+    await runner.run(postToolUseFailureInput());
+
+    expect([...state.failureCounts.values()]).toEqual([1]);
+    expect(fixture.generateTextCalls).toBe(1);
+  });
+});
+
+function preToolUseInput(overrides: {
+  riskLevel: "low" | "medium" | "high" | "critical";
+  sideEffectScope?: "none" | "workspace" | "git" | "network" | "system" | "session" | "userInteraction";
+}): HookInput {
+  return {
+    cwd: "C:\\workspace",
+    hookEventName: HookEventName.PreToolUse,
+    mode: "build",
+    riskLevel: overrides.riskLevel,
+    sessionId: "session-advisor",
+    sideEffectScope: overrides.sideEffectScope,
+    timestamp: new Date().toISOString(),
+    toolCallId: "call-advisor",
+    toolInput: { command: "rm -rf build" },
+    toolName: "Bash",
+    traceId: "trace-advisor",
+    turnId: "turn-advisor",
+  };
+}
+
+function stopInput(overrides: { stopHookActive: boolean }): HookInput {
+  return {
+    cwd: "C:\\workspace",
+    hookEventName: HookEventName.Stop,
+    mode: "build",
+    responsePreview: "done",
+    sessionId: "session-advisor",
+    stopHookActive: overrides.stopHookActive,
+    timestamp: new Date().toISOString(),
+    toolCallCount: 1,
+    traceId: "trace-advisor",
+    turnId: "turn-advisor",
+  };
+}
+
+function postToolUseInput(): HookInput {
+  return {
+    cwd: "C:\\workspace",
+    hookEventName: HookEventName.PostToolUse,
+    mode: "build",
+    sessionId: "session-advisor",
+    timestamp: new Date().toISOString(),
+    toolCallId: "call-advisor",
+    toolInput: { command: "rm -rf build" },
+    toolName: "Bash",
+    toolResponse: { ok: true },
+    toolResultPreview: "done",
+    traceId: "trace-advisor",
+    turnId: "turn-advisor",
+  };
+}
+
+function postToolUseFailureInput(): HookInput {
+  return {
+    cwd: "C:\\workspace",
+    error: { message: "command failed", type: "ToolError" },
+    hookEventName: HookEventName.PostToolUseFailure,
+    mode: "build",
+    sessionId: "session-advisor",
+    timestamp: new Date().toISOString(),
+    toolCallId: "call-advisor",
+    toolInput: { command: "rm -rf build" },
+    toolName: "Bash",
+    traceId: "trace-advisor",
+    turnId: "turn-advisor",
+  };
+}
+
+describe("advisor step consult", () => {
+  function stepState(overrides: Partial<RegularTurnLoopState> = {}) {
+    const turnRequestState = {
+      entries: [] as RuntimeMessageEntry[],
+      outputTokenContinuationCount: 0,
+    };
+    const state = {
+      modelStepCount: 4,
+      normalInputPreparationPending: "turn_input",
+      stopHookContinuationCount: 0,
+      turnAbortSignal: new AbortController().signal,
+      turnId: "turn-advisor",
+      turnRequestState,
+      model: { providerId: "test", modelId: "main-model" },
+      ...overrides,
+    } as unknown as RegularTurnLoopState;
+    return { state, turnRequestState };
+  }
+
+  it("appends the advice to the request without writing history", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"advise","reason":"run the tests first"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const { state, turnRequestState } = stepState();
+
+    await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+
+    expect(turnRequestState.entries).toHaveLength(1);
+    const entry = turnRequestState.entries[0] as RuntimeAttachmentEntry;
+    expect(entry.kind).toBe("attachment");
+    expect(entry.metadata.source).toBe("tool_hook_context");
+    expect(entry.content).toContain("run the tests first");
+    expect(fixture.addEntries).not.toHaveBeenCalled();
+  });
+
+  it("does not consult on a recovery path", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture();
+    const { state, turnRequestState } = stepState();
+
+    await runAdvisorStepConsult(fixture.runtime, state, false);
+
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(fixture.events).toHaveLength(0);
+    expect(turnRequestState.entries).toHaveLength(0);
+  });
+
+  it("does not consult while a stop hook continuation is running", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture();
+    const { state, turnRequestState } = stepState({ stopHookContinuationCount: 1 });
+
+    await runAdvisorStepConsult(fixture.runtime, state, "text_guide");
+
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(turnRequestState.entries).toHaveLength(0);
+  });
+
+  it("does not consult outside the configured interval", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture();
+    const { state, turnRequestState } = stepState({ modelStepCount: 3 });
+
+    await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(turnRequestState.entries).toHaveLength(0);
+  });
+
+  it("consults on a stage conclusion outside the cadence interval", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture({
+      entries: [createRuntimeAssistantEntry("结论：".repeat(100))],
+      generateText: async () => ({
+        text: '{"verdict":"advise","reason":"verify the migration first"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const { state, turnRequestState } = stepState({ modelStepCount: 3 });
+
+    await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("step");
+    expect(turnRequestState.entries).toHaveLength(1);
+  });
+
+  it("keeps the periodic trigger when the cadence also hits", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture({
+      entries: [createRuntimeAssistantEntry("结论：".repeat(100))],
+    });
+    const { state } = stepState({ modelStepCount: 4 });
+
+    await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)?.trigger).toBe("periodic");
+  });
+
+  it("does not consult at step 0 even when the previous turn concluded", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture({
+      entries: [createRuntimeAssistantEntry("结论：".repeat(100))],
+    });
+    const { state, turnRequestState } = stepState({ modelStepCount: 0 });
+
+    await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(fixture.events).toHaveLength(0);
+    expect(turnRequestState.entries).toHaveLength(0);
+  });
+
+  it("stays silent when the advisor is disabled", async () => {
+    await enableAdvisorStorage(advisorSettings({ enabled: false, intervalSteps: 4 }));
+    const fixture = createAdvisorFixture();
+    const { state, turnRequestState } = stepState();
+
+    await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(fixture.events).toHaveLength(0);
+    expect(turnRequestState.entries).toHaveLength(0);
+  });
+
+  it("does not let an advisor failure escape the step seam", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture({ appendEventFailures: 10 });
+    const { state, turnRequestState } = stepState();
+
+    await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+
+    expect(fixture.generateTextCalls).toBe(0);
+    expect(turnRequestState.entries).toHaveLength(0);
+  });
+});
+

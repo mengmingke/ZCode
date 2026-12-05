@@ -81,6 +81,7 @@ import { localizeConversationShareUrl } from "@zcode/shared";
 import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] model-status-bar
 import { ModelStatusBar } from "@/custom/model-status-bar/index.js"; // [custom] model-status-bar
 import { ComposerGitBranchDock } from "@/custom/composer-git-branch/index.js"; // [custom] composer-git-branch
+import { AdvisorStatusCapsule } from "@/custom/advisor-card/index.js"; // [custom] advisor-card
 import { resolveConversationSharePublishTtlMs } from "@/conversation-share-interaction/ConversationShareExpiryPicker.js";
 import type {
   ConversationShareAllowedArtifact,
@@ -6346,6 +6347,11 @@ export function SessionPane({
       }
     />
   ) : null;
+  // [custom] advisor-card：顾问胶囊与待办/文件变更/活动共用官方胶囊行；详情在弹层，
+  // 展开不占会话内容区（旧内联状态行曾遮挡主会话上半边）。
+  const advisorCapsule = ZCODE_CUSTOM_BUILD ? (
+    <AdvisorStatusCapsule advisor={snapshot?.advisor} locale={locale} />
+  ) : null;
 
   const pendingGuideProjection = snapshot ? projectPendingGuideQueue(snapshot.queue) : null;
   // 子组件返回 null 不会让 React 元素变成假值；用同一可见队列控制内容和阻塞态外层留白。
@@ -6374,7 +6380,14 @@ export function SessionPane({
     ) : null;
   const composerNode = readOnly ? null : (
     <ConversationComposer
-      statusContent={showQuotaBanner ? null : statusCapsules}
+      statusContent={
+        showQuotaBanner ? null : (
+          <>
+            {statusCapsules}
+            {advisorCapsule}
+          </>
+        )
+      }
       queueContent={blockingInteractionId ? null : queueNode}
       key="conversation-composer"
       // Snapshot 仍服务用量、路由与运行态；工具栏的 mode/model 只读下方 Composer Draft。
@@ -6564,7 +6577,10 @@ export function SessionPane({
   // 目录失效仍禁止输入；将宿主已有原因放回原输入区，不在 pane 内探测或恢复目录。
   const conversationBottomDockContent = readOnly ? (
     <>
-      <ComposerStatusRow key={sessionId}>{statusCapsules}</ComposerStatusRow>
+      <ComposerStatusRow key={sessionId}>
+        {statusCapsules}
+        {advisorCapsule}
+      </ComposerStatusRow>
       {readOnlyReason ? (
         <div
           role="status"

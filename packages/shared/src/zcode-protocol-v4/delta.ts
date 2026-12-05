@@ -31,6 +31,7 @@ import {
   workspaceHookAdmissionStateSchema,
   workspaceMcpAdmissionStateSchema,
 } from "./snapshot.js";
+import { advisorStateSchema } from "./advisor-state.js"; // [custom] cli-advisor
 import {
   WORKFLOW_RUNS_LIMITS,
   workflowRunActorSchema,
@@ -61,6 +62,8 @@ export const statePatchSchema = z.object({
   // workflow run 的实时运行态。容器本身不 strict，所以旧桌面收到这个新键只是**剥离一个键**、
   // 保住 patch 其余全部键——这正是它不需要任何版本偏斜防御的原因。
   workflowRuns: workflowRunsStateSchema.optional(),
+  // 顾问状态键：键级整体替换（容器不 strict，旧端收到新键只是剥离一个键）。
+  advisor: advisorStateSchema.optional(), // [custom] cli-advisor
   goal: goalStateSchema.nullable().optional(),
   plan: planStateSchema.nullable().optional(),
   // 软门禁：null = pending 清零(提示条消失);对象 = 待审核状态更新。

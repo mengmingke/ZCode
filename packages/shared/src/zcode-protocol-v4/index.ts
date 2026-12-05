@@ -10,6 +10,9 @@ export * from "./toolDisplay.js";
 export * from "./create-workflow-display.js";
 export * from "./workflow-observation-display.js";
 export * from "./snapshot.js";
+// 顾问状态键与它的纯归约（规格见 docs/custom/advisor.md）。 // [custom] cli-advisor
+export * from "./advisor-state.js";
+export * from "./advisor-reducer.js";
 export * from "./workflow-runs.js";
 export * from "./workflow-runs-reducer.js";
 export * from "./workflow-runs-holes.js";

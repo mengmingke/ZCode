@@ -24,6 +24,7 @@
     { "path": "../rpc" },
     { "path": "./tsconfig.app-navigation.json" },
     { "path": "./tsconfig.pet-settings.json" }, // [custom] desktop-pet-settings
+    { "path": "./tsconfig.advisor-settings.json" }, // [custom] desktop-advisor-settings
     { "path": "./tsconfig.pet-overlay.json" }, // [custom] pet-overlay
     { "path": "./tsconfig.windows-git-discovery.json" } // [custom] windows-git-discovery
   ]

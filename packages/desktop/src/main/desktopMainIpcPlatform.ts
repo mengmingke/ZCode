@@ -3,6 +3,7 @@ import { decorateRequestSecurityLogArgs } from "./request-security-edition/index
 import { BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
 import { ZCODE_CUSTOM_BUILD } from "@zcode/shared"; // [custom] desktop-pet-settings
 import { registerDesktopPetSettingsIpc } from "../custom/pet-settings/index.js"; // [custom] desktop-pet-settings
+import { registerDesktopAdvisorSettingsIpc } from "../custom/advisor-settings/index.js"; // [custom] desktop-advisor-settings
 import { readZCodeStdioTapDevState } from "@zcode/services/node";
 import {
   DesktopCommandIds,
@@ -131,6 +132,13 @@ export function registerPlatformIpcHandlers(options: {
   // [custom] desktop-pet-settings
   if (ZCODE_CUSTOM_BUILD) {
     registerDesktopPetSettingsIpc(ipcMain, (event) => {
+      const frame = event.senderFrame;
+      return frame?.parent === null && isAppOriginMainWindowUrl(frame.url);
+    });
+  }
+  // [custom] desktop-advisor-settings
+  if (ZCODE_CUSTOM_BUILD) {
+    registerDesktopAdvisorSettingsIpc(ipcMain, (event) => {
       const frame = event.senderFrame;
       return frame?.parent === null && isAppOriginMainWindowUrl(frame.url);
     });

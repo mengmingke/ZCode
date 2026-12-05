@@ -1,0 +1,461 @@
+import {
+  SessionEventType,
+  runWithModelInvocationContext,
+  traceContextToLogContext,
+  type AdvisorConsultPayload,
+  type AdvisorConsultTier,
+  type AdvisorConsultUsage,
+  type Model,
+  type ModelRequestDependencies,
+  type ModelSelection,
+  type ModelTextResult,
+  type ModelUsage,
+  type SessionEvent,
+  type TraceContext,
+} from "@zcode/contracts";
+import type { AdvisorSettings } from "@zcode/shared";
+import type { AgentRuntimeInternal } from "../../runtime/internal.js";
+import type { RuntimeMessageEntry } from "../../agent/message-history.js";
+import { prepareRuntimeProviderRequest } from "../../runtime/helpers/runtime-provider-request-messages.js";
+import { resolveModelStepMaxOutputTokens } from "../../runtime/methods/model-token-limits.js";
+import { createRefreshRuntimeHeadersBeforeModelAttempt } from "../../runtime/methods/model-runtime-headers.js";
+import { createRuntimeModel } from "../../runtime/methods/runtime-model.js";
+import { recordModelUsageFact } from "../../runtime/methods/usage-observability.js";
+import { getOffPeakExecution } from "../../runtime/off-peak/runtime.js";
+import type {
+  AdvisorConsultOutcome,
+  AdvisorConsultRequest,
+  AdvisorModelIdentity,
+  AdvisorSkipReason,
+} from "./contract.js";
+import { evaluateAdvisorGates } from "./gates.js";
+import { buildAdvisorProjection } from "./projection.js";
+import { ADVISOR_SYSTEM_PROMPT, buildAdvisorTierPrompt, formatAdvisorAdvice, parseAdvisorVerdict } from "./prompt.js";
+import { advisorRuntimeState } from "./state.js";
+
+/** 一次咨询的稳定身份：consulting 与终态事件共用它，投影按它合并成同一条。 */
+type AdvisorEventIdentity = Pick<AdvisorConsultPayload, "consultId" | "sessionId" | "tier" | "trigger">;
+
+/** 模型工厂的进展：区分「顾问自身故障」「模型不可用」「请求失败」三种 fail-open 原因。 */
+type AdvisorModelPhase = "not-attempted" | "unavailable" | "ready";
+
+/**
+ * 跑一次顾问咨询。全程 fail-open：任何失败都只产出终态事件，绝不拦住主任务。
+ *
+ * 事件出回合追加（rootTraceContext，无 turnId）；顾问用量单列 query_source="advisor"。
+ *
+ * 修复（2026-12-05，审查缺陷 3）：整条链路收进同一个 `try` —— 事件落库（`appendEvent` 在
+ * `events.ts` 明确 rethrow）、投影构造、七道闸、鉴权绑定、用量记账全在 try 之内，`finally`
+ * 无条件复位 in-flight 与释放 binding。修之前 try 从模型请求才开始，顾问自身故障会冒到
+ * `turn-loop` 打断用户轮次；且 `inFlight` 在 try 外置位，异常时 finally 不执行，顾问在本
+ * runtime 内永久静默。
+ */
+export async function runAdvisorConsult(
+  runtime: AgentRuntimeInternal,
+  settings: AdvisorSettings,
+  request: AdvisorConsultRequest,
+): Promise<AdvisorConsultOutcome> {
+  const state = advisorRuntimeState(runtime);
+  const identity: AdvisorEventIdentity = {
+    consultId: `advisor_${crypto.randomUUID()}`,
+    sessionId: (request.sessionId ?? runtime.sessionId) as AdvisorConsultPayload["sessionId"],
+    tier: request.tier,
+    trigger: request.trigger,
+  };
+  // 网络状态事件只进本地数组（statusSink 不落库），供 recordModelUsageFact 读失败用量；
+  // 顾问不向会话事件流追加 ModelRequest / ModelComplete。
+  const events: SessionEvent[] = [];
+  const startedAt = Date.now();
+  let model: Model | undefined;
+  let modelPhase: AdvisorModelPhase = "not-attempted";
+  let binding:
+    | { requestDependencies: ModelRequestDependencies | undefined; release(): void }
+    | undefined;
+  // 只有真正取到租约的那次咨询才允许在 finally 里复位 in-flight：被闸门挡下的跳过路径也会走
+  // finally，无条件复位会掐掉另一个正在跑的咨询的租约，让「同一时刻只咨询一次」失效。
+  let leaseAcquired = false;
+  try {
+    // 顾问模型必须 ≠ 主模型；主模型身份未知时同样跳过——「没法比较」不等于「可以自审」。
+    const mainModel = request.mainModel ?? sessionMainModel(runtime);
+    if (mainModel === undefined) {
+      return await skipAdvisorConsult(runtime, identity, "main-model-unknown");
+    }
+    if (
+      mainModel.providerId === settings.model.providerId &&
+      mainModel.modelId === settings.model.modelId
+    ) {
+      return await skipAdvisorConsult(runtime, identity, "same-model");
+    }
+
+    // 历史真相在 messageHistory；顾问只读借用，跨 await 前先浅快照。
+    const projection = buildAdvisorProjection([...runtime.messageHistory.borrowReadOnlyRuntimeEntries()]);
+    const gate = evaluateAdvisorGates({
+      batchKey: request.batchKey,
+      modelStep: request.modelStep,
+      predicateMatched: request.predicateMatched,
+      projection,
+      settings,
+      signature: request.signature,
+      state,
+    });
+    if (!gate.ok) return await skipAdvisorConsult(runtime, identity, gate.reason);
+
+    // 取租约：同一时刻只允许一个咨询。预算与冷却按**实际发出的请求**计（含失败），防止对
+    // 不可用的顾问模型无限重试；去重签名等拿到可解析判定后再登记（审查缺陷 4）。
+    state.inFlight = true;
+    leaseAcquired = true;
+    state.turnConsultCount += 1;
+    state.sessionConsultCount += 1;
+    state.lastConsultModelStep = request.modelStep;
+    if (request.batchKey) state.batchLeaseKey = request.batchKey;
+
+    await emitAdvisorEvent(runtime, { ...identity, state: "consulting" });
+
+    binding = createAdvisorRequestBinding(runtime);
+    modelPhase = "unavailable";
+    model = createAdvisorModel(runtime, settings, request.tier, binding.requestDependencies);
+    modelPhase = "ready";
+    const maxOutputTokens = resolveAdvisorMaxOutputTokens(
+      runtime,
+      model,
+      request.tier === "fast" ? settings.fastTier : settings.deepTier,
+      projection.tokens,
+    );
+    const result = await requestAdvisorText(runtime, {
+      abortSignal: advisorAbortSignal(runtime, settings, request),
+      events,
+      maxOutputTokens,
+      model,
+      projection,
+      question: request.question,
+      tier: request.tier,
+      traceContext: runtime.rootTraceContext,
+    });
+    await recordModelUsageFact(runtime, {
+      events,
+      model,
+      networkEventStartIndex: 0,
+      querySource: "advisor",
+      result,
+      startedAt,
+      status: "completed",
+      traceContext: runtime.rootTraceContext,
+    });
+    const usage = advisorUsageOf(result.usage);
+    const reasoningText = advisorReasoningText(result);
+    const verdict = parseAdvisorVerdict(result.text);
+    if (!verdict) {
+      // 解析不出判定：不给建议也不拦主任务，按不可用记账；不占每轮预算（见 catch 同口径）。
+      state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
+      await emitAdvisorEvent(runtime, {
+        ...identity,
+        state: "unavailable",
+        skipReason: "unparseable-response",
+        durationMs: Date.now() - startedAt,
+        usage,
+        model: advisorModelIdentity(model),
+      });
+      return { state: "unavailable", skipReason: "unparseable-response", usage };
+    }
+    // 判定到手才登记去重签名：失败的咨询没有「判过」，同一签名可以重试。
+    if (request.signature) state.judgedSignatures.add(request.signature);
+    state.lastConsultTokens = projection.tokens;
+    state.lastProjectionHash = projection.hash;
+    const adviceText = formatAdvisorAdvice(verdict);
+    const outcomeState =
+      verdict.verdict === "approve"
+        ? "approved"
+        : verdict.verdict === "reject"
+          ? "rejected"
+          : "advised";
+    await emitAdvisorEvent(runtime, {
+      ...identity,
+      state: outcomeState,
+      verdict: verdict.verdict,
+      adviceText,
+      reasoningText,
+      durationMs: Date.now() - startedAt,
+      usage,
+      model: advisorModelIdentity(model),
+    });
+    return {
+      state: outcomeState,
+      verdict: verdict.verdict,
+      adviceText,
+      reasoningText,
+      usage,
+    };
+  } catch (error) {
+    const skipReason = advisorFailureReason(runtime, request, error, modelPhase);
+    // 失败/中断的咨询没有产出判定：回滚每轮预算，否则工具级死尝试会吃光预算、饿死 Stop 级把关
+    // （2026-12-05 实机）。会话预算与冷却仍按实际请求计，继续兜住对不可用模型的重试。
+    // 只回滚自己取过租约的那次：计数前的异常（投影/闸门抛错）不能减别人的预算。
+    if (leaseAcquired) state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
+    if (model) {
+      // 用量记账本身失败也不能让顾问异常冒到主任务：再包一层。
+      try {
+        await recordModelUsageFact(runtime, {
+          error,
+          events,
+          model,
+          networkEventStartIndex: 0,
+          querySource: "advisor",
+          startedAt,
+          status: skipReason === "aborted" ? "cancelled" : "error",
+          traceContext: runtime.rootTraceContext,
+        });
+      } catch (usageError) {
+        runtime.logger?.warn("Advisor usage fact could not be recorded", {
+          errorMessage: usageError instanceof Error ? usageError.message : String(usageError),
+          event: "advisor.consult.usage_failed_open",
+          module: "core.runtime",
+          sessionId: runtime.sessionId,
+          status: "failed",
+        });
+      }
+    }
+    runtime.logger?.warn("Advisor consultation failed open", {
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "advisor.consult.failed_open",
+      module: "core.runtime",
+      sessionId: runtime.sessionId,
+      skipReason,
+      status: "failed",
+      trigger: request.trigger,
+    });
+    // 终态事件本身也可能落库失败（事件库不可用）：只记 warn，不再重试，绝不冒到主任务。
+    try {
+      await emitAdvisorEvent(runtime, {
+        ...identity,
+        state: "unavailable",
+        skipReason,
+        durationMs: Date.now() - startedAt,
+        model: model ? advisorModelIdentity(model) : undefined,
+      });
+    } catch (emitError) {
+      runtime.logger?.warn("Advisor terminal event could not be persisted", {
+        errorMessage: emitError instanceof Error ? emitError.message : String(emitError),
+        event: "advisor.consult.event_failed_open",
+        module: "core.runtime",
+        sessionId: runtime.sessionId,
+        skipReason,
+        status: "failed",
+      });
+    }
+    return { state: "unavailable", skipReason };
+  } finally {
+    // 无论走哪条路径都复位：in-flight 卡死会让顾问在本 runtime 内永久静默。
+    if (leaseAcquired) state.inFlight = false;
+    binding?.release();
+  }
+}
+
+/** 静默跳过：发一条 skipped 事件。事件落库失败由外层 try 兜成 unavailable，不冒到主任务。 */
+async function skipAdvisorConsult(
+  runtime: AgentRuntimeInternal,
+  identity: AdvisorEventIdentity,
+  skipReason: AdvisorSkipReason,
+): Promise<AdvisorConsultOutcome> {
+  await emitAdvisorEvent(runtime, { ...identity, state: "skipped", skipReason });
+  return { state: "skipped", skipReason };
+}
+
+/**
+ * 顾问事件：出回合追加（rootTraceContext，无 turnId）。
+ * 序号由事件日志补号（会话级单调、跨 runtime 稳定），顾问不自造——自造的 per-runtime 序号
+ * 会在 runtime 重启后从 1 重新开始，被投影侧的水位闸误判成重放（审查缺陷 2）。
+ */
+export async function emitAdvisorEvent(
+  runtime: AgentRuntimeInternal,
+  payload: AdvisorConsultPayload,
+): Promise<void> {
+  const event = runtime.createEvent(
+    SessionEventType.AdvisorConsult,
+    payload,
+    runtime.rootTraceContext,
+  );
+  await runtime.appendEvent(event, runtime.rootTraceContext);
+}
+
+/**
+ * 顾问模型：配置三元组 + 档位回退。
+ * 档位不在 catalog 档位里时，快判取 values[0]，深审取 values[values.length - 1]。
+ */
+function createAdvisorModel(
+  runtime: AgentRuntimeInternal,
+  settings: AdvisorSettings,
+  tier: AdvisorConsultTier,
+  requestDependencies: ModelRequestDependencies | undefined,
+): Model {
+  const selection: ModelSelection = {
+    providerId: settings.model.providerId,
+    modelId: settings.model.modelId,
+    options: { reasoningLevel: settings.model.reasoningLevel },
+  };
+  const base = createRuntimeModel(runtime, { selection, requestDependencies });
+  const values = base.optionSpecs.reasoningLevel.values;
+  const tierConfig = tier === "fast" ? settings.fastTier : settings.deepTier;
+  return base.bind({
+    reasoningLevel: resolveAdvisorReasoningLevel(tier, tierConfig.reasoningLevel, values),
+  });
+}
+
+function resolveAdvisorReasoningLevel(
+  tier: AdvisorConsultTier,
+  configured: string,
+  values: readonly string[],
+): string {
+  if (values.includes(configured)) return configured;
+  const fallback = tier === "fast" ? values[0] : values[values.length - 1];
+  return fallback ?? configured;
+}
+
+/** 输出上限：档位上限与模型上限取小，再按剩余窗口封顶。 */
+function resolveAdvisorMaxOutputTokens(
+  runtime: AgentRuntimeInternal,
+  model: Model,
+  tierConfig: { maxOutputTokens: number },
+  projectedTokens: number,
+): number {
+  const baseline = Math.min(tierConfig.maxOutputTokens, model.optionSpecs.maxOutputTokens.max);
+  return resolveModelStepMaxOutputTokens({
+    baselineMaxOutputTokens: baseline,
+    contextWindow: model.properties.contextWindow,
+    estimatedCurrentUsage: projectedTokens,
+    modelContextBudgetStrategy: runtime.config.modelContextBudgetStrategy,
+  });
+}
+
+/** 顾问请求：固定 system + 剥思维链的主历史投影 + 尾部咨询 prompt。 */
+async function requestAdvisorText(
+  runtime: AgentRuntimeInternal,
+  input: {
+    abortSignal: AbortSignal;
+    events: SessionEvent[];
+    maxOutputTokens: number;
+    model: Model;
+    projection: { entries: RuntimeMessageEntry[] };
+    question: string;
+    tier: AdvisorConsultTier;
+    traceContext: TraceContext;
+  },
+): Promise<ModelTextResult> {
+  const prepared = prepareRuntimeProviderRequest(runtime, {
+    entries: [advisorSystemEntry(), ...input.projection.entries],
+    model: input.model,
+    tools: [],
+    applyCacheControl: true,
+    skipCacheWrite: true,
+    prompt: buildAdvisorTierPrompt(input.tier, input.question),
+  });
+  using statusSink = runtime.createModelStatusSink(input.traceContext, input.events, {
+    persist: false,
+  });
+  return await runWithModelInvocationContext(
+    {
+      metadata: traceContextToLogContext(input.traceContext),
+      statusSink,
+      traceContext: input.traceContext,
+      refreshRuntimeHeadersBeforeAttempt: createRefreshRuntimeHeadersBeforeModelAttempt(runtime, {
+        abortSignal: input.abortSignal,
+        model: input.model,
+        traceContext: input.traceContext,
+      }),
+    },
+    () =>
+      input.model.generateText({
+        abortSignal: input.abortSignal,
+        ...prepared.request,
+        options: { maxOutputTokens: input.maxOutputTokens },
+      }),
+  );
+}
+
+/** 顾问 system 消息：固定一份，裸 ModelInputMessage，不走 ContextBuilder。 */
+function advisorSystemEntry(): RuntimeMessageEntry {
+  return {
+    message: { role: "system", content: ADVISOR_SYSTEM_PROMPT },
+    metadata: { source: "shared_context" },
+  };
+}
+
+/** 超时自组：runtime 关闭 + 档位预算 + 触发方信号。 */
+function advisorAbortSignal(
+  runtime: AgentRuntimeInternal,
+  settings: AdvisorSettings,
+  request: AdvisorConsultRequest,
+): AbortSignal {
+  const timeoutMs = request.tier === "fast" ? settings.timeoutMs.fast : settings.timeoutMs.deep;
+  return AbortSignal.any([
+    runtime.shutdownSignal,
+    AbortSignal.timeout(timeoutMs),
+    ...(request.abortSignal ? [request.abortSignal] : []),
+  ]);
+}
+
+/**
+ * 请求级鉴权材料：从会话已有的闲时票据绑定里取。
+ * 拿不到就传 undefined；账号类 provider 会自己抛 ModelRequestAuthMissing，届时 fail-open。
+ */
+function createAdvisorRequestBinding(runtime: AgentRuntimeInternal): {
+  requestDependencies: ModelRequestDependencies | undefined;
+  release(): void;
+} {
+  const binding = getOffPeakExecution(runtime)?.createChildBinding();
+  const source = binding?.requestDependencies.requestAuth?.source;
+  return {
+    requestDependencies: source ? { requestAuth: { source } } : undefined,
+    release: () => binding?.release(),
+  };
+}
+
+function sessionMainModel(runtime: AgentRuntimeInternal): AdvisorModelIdentity | undefined {
+  const selection = runtime.getSessionModelSelection();
+  if (!selection) return undefined;
+  return {
+    providerId: selection.providerId,
+    modelId: selection.modelId,
+    reasoningLevel: selection.options?.reasoningLevel,
+  };
+}
+
+function advisorModelIdentity(model: Model): AdvisorModelIdentity {
+  return {
+    providerId: String(model.providerId),
+    modelId: String(model.modelId),
+    reasoningLevel: model.options.reasoningLevel,
+  };
+}
+
+function advisorUsageOf(usage: ModelUsage | undefined): AdvisorConsultUsage {
+  return {
+    input: usage?.inputTokens ?? 0,
+    cacheRead: usage?.cacheReadTokens ?? 0,
+    cacheWrite: usage?.cacheWriteTokens ?? 0,
+    output: usage?.outputTokens ?? 0,
+    reasoning: usage?.reasoningTokens ?? 0,
+  };
+}
+
+function advisorReasoningText(result: ModelTextResult): string | undefined {
+  const text = (result.reasoning ?? [])
+    .map((block) => block.text)
+    .filter((value) => value.length > 0)
+    .join("\n");
+  return text.length > 0 ? text : undefined;
+}
+
+function advisorFailureReason(
+  runtime: AgentRuntimeInternal,
+  request: AdvisorConsultRequest,
+  error: unknown,
+  modelPhase: AdvisorModelPhase,
+): AdvisorSkipReason {
+  if (request.abortSignal?.aborted === true || runtime.shutdownSignal.aborted) return "aborted";
+  const name = error instanceof Error ? error.name : "";
+  if (name === "TimeoutError" || name === "AbortError") return "timeout";
+  // 模型没建出来就失败：区分「工厂不可用」与「顾问自身故障（投影 / 闸门 / 事件落库 / 鉴权绑定）」。
+  if (modelPhase === "unavailable") return "model-unavailable";
+  if (modelPhase === "not-attempted") return "internal-error";
+  return "request-failed";
+}

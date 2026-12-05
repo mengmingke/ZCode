@@ -10,6 +10,7 @@ import type {
   WSLConnectOptions,
 } from "./remoteTarget.js";
 import type { DesktopPetSettingsPort } from "./custom/pet-settings/contract.js"; // [custom] pet-settings-protocol
+import type { AdvisorSettingsPort } from "./custom/advisor-settings/contract.js"; // [custom] advisor-settings-protocol
 import type { PluginSandboxPlatformPort } from "./mcp-apps/contract.js";
 import type {
   LoadCliMcpFromUserDirectoryRequest,
@@ -1130,6 +1131,7 @@ export interface IPlatformService {
    */
   getCloseToTrayCapability?(): Promise<DesktopCloseToTrayCapability>;
   petSettings?: DesktopPetSettingsPort; // [custom] pet-settings-protocol
+  advisorSettings?: AdvisorSettingsPort; // [custom] advisor-settings-protocol
 
   /** 快捷键设置页录制态开关；桌面端 main 据此暂时摘除可配置菜单 accelerator，Web 可忽略 */
   setShortcutRecordingActive?(active: boolean): void;

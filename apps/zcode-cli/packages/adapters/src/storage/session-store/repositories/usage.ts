@@ -1,5 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type {
+  AdvisorUsageQueryInput,
+  AdvisorUsageQueryResult,
   AppUsageDayModelRow,
   AppUsageDayRow,
   AppUsageModelRow,
@@ -584,6 +586,8 @@ export async function queryTaskUsage(
          provider_total_tokens as providerTotalTokens
        from model_usage
        where session_id = ?
+       -- [custom] cli-advisor: 顾问用量是真实花费，但按口径不进任务级 totalTokens；应用级合计与顾问单列各自统计。
+       and query_source <> 'advisor'
        order by started_at asc, id asc`,
     )
     .all(input.sessionID) as Array<{
@@ -648,6 +652,75 @@ export async function queryTaskUsage(
     modelRequestCount: rows.length,
     modelErrorCount,
     inputBaselineBySource,
+  };
+}
+
+// [custom] cli-advisor: 顾问用量按会话单列查询，形态与 queryTaskUsage 一致（同文件、单条 SQL + 一个累加循环、会话作用域）。
+// 顾问行的 input 是独立完整 prompt，不共享主会话前缀基线，因此不做增量基线计算，也不返回 inputBaselineBySource。
+export async function queryAdvisorUsage(
+  db: DatabaseSync,
+  input: AdvisorUsageQueryInput,
+): Promise<AdvisorUsageQueryResult> {
+  const rows = db
+    .prepare(
+      `select
+         id,
+         status,
+         input_tokens as inputTokens,
+         output_tokens as outputTokens,
+         reasoning_tokens as reasoningTokens,
+         cache_creation_input_tokens as cacheCreationTokens,
+         cache_read_input_tokens as cacheReadTokens,
+         computed_total_tokens as computedTotalTokens,
+         provider_total_tokens as providerTotalTokens
+       from model_usage
+       where session_id = ? and query_source = 'advisor'
+       order by started_at asc, id asc`,
+    )
+    .all(input.sessionID) as Array<{
+    cacheCreationTokens: number;
+    cacheReadTokens: number;
+    computedTotalTokens: number;
+    inputTokens: number;
+    outputTokens: number;
+    providerTotalTokens: number | null;
+    reasoningTokens: number;
+    status: string;
+  }>;
+
+  let totalTokens = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let cacheCreationTokens = 0;
+  let cacheReadTokens = 0;
+  let modelErrorCount = 0;
+
+  for (const row of rows) {
+    const rawTotalTokens = Number(row.providerTotalTokens ?? row.computedTotalTokens ?? 0);
+    const inputSideTokens = inputSideTokensFromStoredUsage(row);
+    const nonInputTokens = Math.max(0, rawTotalTokens - inputSideTokens);
+    totalTokens += inputSideTokens + nonInputTokens;
+    inputTokens += inputSideTokens;
+    outputTokens += Number(row.outputTokens ?? 0);
+    reasoningTokens += Number(row.reasoningTokens ?? 0);
+    cacheCreationTokens += Number(row.cacheCreationTokens ?? 0);
+    cacheReadTokens += Number(row.cacheReadTokens ?? 0);
+    if (row.status === "error") {
+      modelErrorCount += 1;
+    }
+  }
+
+  return {
+    sessionID: input.sessionID,
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cacheCreationTokens,
+    cacheReadTokens,
+    modelRequestCount: rows.length,
+    modelErrorCount,
   };
 }
 

@@ -22,6 +22,7 @@ import {
   databaseStartupPortPayloadSchema,
 } from "@zcode/shared";
 import { DesktopPetSettingsChannels, ZCODE_CUSTOM_BUILD, type DesktopPetSettingsPort } from "@zcode/shared"; // [custom] desktop-pet-settings
+import { AdvisorSettingsChannels, type AdvisorSettingsPort } from "@zcode/shared"; // [custom] desktop-advisor-settings
 /* eslint-disable max-lines -- preload bridge 集中暴露桌面平台 IPC，拆散会让 contextBridge 权限边界更难审计。 */
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import {
@@ -296,6 +297,13 @@ contextBridge.exposeInMainWorld("zcode", {
       openMaidGuide: () => ipcRenderer.invoke(DesktopPetSettingsChannels.OpenMaidGuide),
       openConfigDir: () => ipcRenderer.invoke(DesktopPetSettingsChannels.OpenConfigDir),
     } satisfies DesktopPetSettingsPort,
+  } : {}),
+  // [custom] desktop-advisor-settings
+  ...(ZCODE_CUSTOM_BUILD ? {
+    advisorSettings: {
+      read: () => ipcRenderer.invoke(AdvisorSettingsChannels.Read),
+      update: (input) => ipcRenderer.invoke(AdvisorSettingsChannels.Update, input),
+    } satisfies AdvisorSettingsPort,
   } : {}),
   executePreinstalledToolsCommand: async (command: PreinstalledToolsCommand): Promise<void> => {
     await ipcRenderer.invoke(

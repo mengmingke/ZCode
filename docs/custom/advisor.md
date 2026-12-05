@@ -1,0 +1,405 @@
+# 顾问（Advisor）功能规格
+
+状态：已实现；首轮门禁与 C1–C12 已跑（2026-12-04），2026-12-05 代码审查发现 7 条缺陷并已全部修复（见 §12.6），验证记录见 §12。本文是 `docs/custom/` 下的自定义功能 spec，按 CUSTOM.md §9 先于代码。
+模块 id：`cli-advisor`（core 侧）+ `advisor-settings-protocol` / `desktop-advisor-settings` / `advisor-card`（协议与 UI 侧）。
+
+## 1. 背景与目标
+
+主模型负责全部执行与工具调用，顾问模型在关键节点对完整历史做**只读审阅**，返回判定与建议。目标是在不切换主模型、不破坏主模型前缀缓存的前提下，用少量强模型咨询换取复杂任务的正确率。
+
+竞品参照与成本推算见会话记忆 `ade-advisor-mode-research-sources`。落位选 core 自定义托管模块（不是插件/钩子先行），因为需要完整历史、模型解析、用量记账与持久化事件呈现，插件层拿不到这些。
+
+## 2. 范围与非目标
+
+**v1 范围**
+- 顾问模型只支持 GLM 系（同厂、套餐内），且必须 ≠ 主模型。
+- 配置只放自定义设置页签（全局），不做会话级覆盖。
+- 两档响应：快判 / 深审。
+- 触发四层：步级周期与阶段结论、工具级高危拦截、回复前把关、连败介入。
+- 用量单列，不进任务 totalTokens。
+- 主会话界面有可见、可展开的顾问状态行；事件持久化，桌面连续链路与手机可重放链路终态一致。
+
+**非目标（v1 不做）**
+- 跨厂 BYOK 顾问（M4 / qwen4-max）。
+- 模型自主调用的零参数 advisor 工具（不注入主模型 `<advisor>` 指引块）。
+- expert/static workflow 的下划线事件（`phase_completed` / `critic_passed` 等）订阅。
+- todo 全完成派生信号。
+- 顾问历史超窗时的头尾裁剪（v1 直接 fail-open 跳过）。
+
+## 3. 产品规则
+
+### 3.1 触发与计次
+
+| 层 | 时点 | 挂点 | 效力 |
+|---|---|---|---|
+| 步级 | 每次正常新请求前（周期 + 上一步有实质文本结论） | `turn-loop.ts` :208 与 :209 之间 | 建议进入本次请求上下文 |
+| 工具级 | 高危工具执行前 | PreToolUse 内部钩子（`call-runner.ts:375`） | 高危可 deny 硬拦，其余只附建议 |
+| 回复前 | 模型不再调工具、准备结束本轮 | Stop 内部钩子（`turn-stop.ts:214`） | reject 与 advise 都 block + 非空 reason 续跑（advise 不 block 就永远到不了主模型） |
+| 连败 | 同一签名**连续**失败达阈值（同签名成功即清零） | PostToolUseFailure + PostToolUse 内部钩子 | 附建议 |
+
+- 计次口径是 **model step**（`state.modelStepCount`），不是工具调用数。
+- 阶段结论的判定：权威历史里最后一条 assistant 消息的可见文本，去空白后 ≥ `ADVISOR_CONCLUSION_MIN_CHARS`（200 字符）即算；思维链不算，附件条跳过，工具调用不影响判定。周期优先于阶段结论；第 0 步没有「上一步」，两个条件都不成立。
+- 步级门控用 `turn-loop.ts:133` 的 `collectionReason`：Stop 续跑、流恢复、模型降级、排队重试、上下文超限恢复等重发同一份输入的路径**不触发**，避免重复咨询与重复附件。
+- 工具级谓词读载荷里的实时 `riskLevel` / `sideEffectScope`（`hook-flow.ts:33-35`），不硬编码工具名单。`riskLevel ≥ high` 或 `scope ∈ {git, system}` 才进入咨询候选；Edit/Write 只是 medium/workspace，不默认触发。
+- 流式工具在流中就已执行（`streaming-tool-coordinator.ts:138-142`），所以工具级拦截只能靠 PreToolUse 钩子，步级接缝拦不住本步工具。
+
+### 3.2 防高频治理（全部规则前置，零 token）
+
+按顺序过，任一不过即静默跳过并记数：
+
+1. 谓词命中（见上）。
+2. 签名去重：`toolName + stableJson(input)`，口径照 `model-anomaly.ts:111-115`；同一签名**已判过**（拿到可解析判定）不再问——失败的咨询没有判过，不登记签名，同一签名可以重试。
+3. 批内一次：并行批用批级租约，一批只咨询一次。
+4. 增量阈值：距上次咨询新增不足 **2000 token** 跳过（`estimateRuntimeEntryTokens`）。
+5. 冷却：距上次咨询不足 **3 个 model step** 跳过。
+6. 预算：每轮 **3 次**、每会话 **12 次**，耗尽跳过。**会话预算与冷却按实际发出的请求计（含失败）**，防止对不可用的顾问模型无限重试；**每轮预算只计产出可解析判定的咨询**——`unavailable`（含 aborted）终态回滚本轮计数（2026-12-05 修复：失败尝试曾吃光每轮预算，饿死 Stop 级把关）。
+7. 投影内容哈希与上次相同跳过。
+
+### 3.3 两档响应
+
+| 档 | 用于 | 推理档 | 输出上限 | 输出形态 |
+|---|---|---|---|---|
+| 快判 | 步级周期、工具级 | low（或 catalog 最低档） | 400 token | 判定 + 一句理由 |
+| 深审 | 回复前、连败 | high | 2048 token | 三段式建议，≤300 词 |
+
+- 顾问系统提示词**只有一份且会话内字节不变**；档位与输出形态指令放在**每次咨询的尾部 prompt**。
+- 快判上限 400 token（2026-12-05 由 150 上调：GLM-5.4 的判定 JSON 在 150 内写不完，`finish_reason=length` 截断后整份判定被丢）。解析器另兼容截断回复：完整 JSON 解析失败时按 `"verdict":"…"` 键值 salvage，理由等字段只取完整引号串（§5.2 之外的呈现侧契约，见 prompt.ts）。
+- 判定三态：`approve` / `reject` / `advise`。
+- 驳回分级：只有工具级高危场景的 `reject` 才映射为 `permissionDecision: "deny"`；Stop 层的 `reject` 与 `advise` 都用 `decision: "block"` + 非空 reason 续跑；步级与连败层只附建议，由主模型自行权衡。
+- Stop 层的 `reject` 与 `advise` 都必须 `decision: "block"` **且 reason 非空**，否则不续跑（充要条件见 `hooks.ts:232-241`）；续跑上限 3 次，重入时 `stopHookActive=true` 用于去重。reject 的 reason 写成修正指令（缺什么、改什么、改完继续），advise 的 reason 就是三段式建议本身。
+
+### 3.4 失败与降级
+
+- 顾问超时、报错、模型不可用、超窗、超媒体预算：一律 **fail-open**，返回空输出放行，记 warn，绝不拦住主任务，**绝不回退用主模型自审**。
+- **fail-open 的边界覆盖整条顾问链路**：模型解析、投影构造、七道闸、事件落库（`appendEvent` 会 rethrow）、用量记账、步级接缝自身的钩子注册与附件追加，任何一环抛错都只降级为 `unavailable` / `skipped` 并记 warn，绝不让异常冒到 `runRegularTurnLoop` 打断用户轮次。终态事件本身落库失败时只记 warn，不再重试。用量库**写入**失败由 `recordModelUsageFact` 自己吞掉并记 warn，判定照常产出（不因记账丢一份已到手的判定）；只有记账函数**自身**抛错才降级为 `unavailable`。
+- **主模型身份未知即跳过**（`main-model-unknown`）：钩子输入里没有模型字段，钩子层读步级接缝同步的 `currentMainModel` 镜像，镜像缺失时回退会话选择；两者都拿不到就跳过，绝不因为「没法比较」而放行同模型自审。
+- 失败的咨询**不登记去重签名**（它没有判过，同一签名可以重试），但预算与冷却按实际发出的请求计。
+- 连败计数按签名在**同签名成功后清零**（PostToolUse 钩子），保证「连续失败」与提示词里的 `in a row` 一致。
+- 超时自组 `AbortSignal.any([runtime.shutdownSignal, AbortSignal.timeout(档位预算)])`；`generateText` 无内建超时。快判 30s、深审 90s。
+- 用户中断 / 轮次切换 / 历史被 compact：丢弃本次建议（租约失效）。
+- 配置缺失或损坏：降级为**默认关闭**。
+
+### 3.5 用量口径
+
+- 顾问事实 `querySource = "advisor"`，经 `recordModelUsageFact` 落库（input/output/reasoning/cacheRead/cacheCreation 全记）。
+- **任务级**：`queryTaskUsage` 排除 advisor 行，totalTokens 保持原口径。
+- **应用级**：`queryAppUsage` 计入 advisor（那是真实花费）。
+- **不得把 advisor 加进任何 main_turn 白名单**：v4 cumulative、遥测、engine metrics、状态栏动态 metrics 都靠白名单天然排除顾问。
+- 单列展示走新查询 + 协议 schema 扩展，不改官方测试断言。
+
+### 3.6 配置
+
+- 全局、默认关闭。文件 `~/.zcode/cli/advisor.json`（尊重 `ZCODE_STORAGE_DIR`，路径用 `bootstrap/src/app/paths.ts` 的布局函数）。
+- **每次咨询时读**，即时生效；不接 watch、不依赖 runtime 重建。
+- 字段：`enabled`、`model`（providerId/modelId/reasoningLevel 完整三元组）、`intervalSteps`、`perTurnBudget`、`perSessionBudget`、`cooldownSteps`、`minNewTokens`、`fastTier`/`deepTier` 的推理档与输出上限、`timeoutMs`。
+- CLI 侧开关走运行时配置/文件，**不用 `ZCODE_CUSTOM_BUILD`**（它在 CLI 恒 false）。
+
+## 4. 状态所有者
+
+```text
+唯一所有者
+  advisor 模块（每 runtime 一份）：步计数镜像、连败计数、上次咨询位点、
+                                投影哈希、in-flight 租约、预算计数、配置快照
+  AgentRuntime.messageHistory  ：历史真相（顾问只读借用，不持有副本）
+  runtime 模型工厂 / 用量库     ：模型解析与用量真相
+
+派生（可重建，不是第二真相源）
+  顾问请求 entries = 固定 system + 剥思维链的主历史投影 + 尾部咨询 prompt
+  UI 六态状态行    = 顾问持久化事件的归约结果（UI 不自行推导状态）
+```
+
+- **序号权威源是事件日志**（`SessionEvent.sequenceNumber`，会话级单调、跨 runtime 稳定）：状态键的 `sequence` / `lastSequence` 都取它。顾问**不再自造 per-runtime 序号**——那是第二份时钟，runtime 重启后会从 1 重新开始，被水位闸误判成重放，状态行就此冻结。
+
+**建议回注路径**（三条，各有边界）
+- 步级：在接缝处 `appendTurnRequestEntries`，与官方附件同形态，本次请求即带上。
+- 工具级 / Stop 级：钩子 `hookSpecificOutput.additionalContext` → `tool_hook_context` 附件（model-only，用户不可见）。
+- **不用 `steerTurn(delivery:"guide")`**：它被消费后持久为 user role 消息，会把顾问建议显示成用户说的话，归属错误；且依赖 active + steerable turn。
+- 用户可见性一律由顾问自己的持久化事件承担，不依赖上述附件。
+
+## 5. 接口
+
+### 5.1 顾问请求构造
+
+1. 模型：`createRuntimeModel(runtime, { selection, requestDependencies })`（`runtime-model.ts:24-54`）。selection 必须是完整三元组且 `reasoningLevel ∈ optionSpecs.reasoningLevel.values`，Factory 不静默补档。**zhipu-account 的 off-peak/highspeed 必须透传 `requestDependencies.requestAuth.source`**（`provider-registry-model-runtime.ts:83-93`），否则 runner 抛 `ModelRequestAuthMissing`。每次 attempt 前刷新鉴权头，照 verifier :330-334。
+2. system：仿 `buildTitleMessages`（`title-generation-sidecar.ts:267-281`）自建裸 `ModelInputMessage`，**不用 ContextBuilder、不读 envInfo、不触发 `ensureContextInitialized`、不写回 config**。
+3. entries：`[固定 system] + [剥思维链的主历史] + [尾部咨询 prompt]`，经 `prepareRuntimeProviderRequest(..., tools: [], applyCacheControl: true, skipCacheWrite: true)`。
+4. `tools: []` 使 tool search mode 恒 off（`exposure.ts:72-124`），tool-search 公告被整条跳过（`history.ts:149,172`），MCP 状态不影响 entries。
+5. `maxOutputTokens` 为正整数且 ≤ `optionSpecs.maxOutputTokens.max`；按剩余窗口封顶用 `resolveModelStepMaxOutputTokens`。
+6. 顾问思考取 `result.reasoning`（可能 undefined），**不依赖 ModelComplete 事件**（它只记 text）。
+
+### 5.2 剥思维链过滤器契约
+
+- 作用于 `entry.message.content` 块数组；reasoning 块形态 `{type:"reasoning", text, providerOptions?, blockIndex?}`，签名/密文在 `providerOptions.anthropic.signature` / `redactedData`。
+- **剥成空数组的 assistant 不会被自动删除**（`provider-request-messages.ts:215-227` 对字符串 content 与空数组豁免）。要删必须显式删条，且**删除先于投影**，否则 MCS 落点会变。
+- attachment 条（`tool_hook_context`、system_reminder 等）原样保留，过滤器对其返回 false。
+- 过滤器必须是纯函数、确定性：同输入同输出字节。
+
+### 5.3 顾问事件与状态行
+
+- 新增 `SessionEventType.AdvisorConsult` + payload + union（`contracts/src/events/session.events.ts`）。
+- payload：`consultId`、`sessionId`、`trigger`（step/periodic/tool/stop/failure）、`tier`（fast/deep）、`state`、`verdict`、`adviceText`、`reasoningText`、`model`、`durationMs`、`usage`（input/cacheRead/cacheWrite/output/reasoning）、`skipReason`。**payload 不带序号**——序号属于事件信封。
+- 六态：`consulting` / `approved` / `rejected` / `advised` / `skipped` / `unavailable`。
+- 经 `rootTraceContext` **出回合追加**（无 turnId），冷恢复归类 MEMORY_ONLY。
+- 归约入参 `AdvisorConsultEnvelope.sequence` 由投影侧填 `event.sequenceNumber`；归约纯函数、幂等，重放不抬 revision，水位闸 `sequence <= lastSequence` 拒重放。
+- 新状态键走现有 `state.updated` op：**不新增量 op、不需要能力位与旧端折叠**，旧端自动剥未知键。
+- 状态键必进冷快照。
+- **呈现形态（2026-12-05 修订）：底部常驻胶囊 + 点击弹层**，复用官方 `ComposerStatusRow` / `StatusCapsule`（`packages/ui/src/v4/ConversationStatusPanel.tsx`），与待办/文件变更/活动胶囊同一行、同一套展开互斥与宽度折叠。胶囊文案 = 模块标题 + 最新态 + 咨询计数；弹层内容 = 最近一次咨询详情 + 历史列表。**不再用内联可展开状态行**——旧形态展开后占据会话内容区上半边，遮挡主会话（用户实机反馈）。
+
+### 5.4 用量查询
+
+- 新查询与 `queryAppUsage` 同文件同形态（`adapters/.../repositories/usage.ts`），端口契约 `session-store.port.ts:1178-1184`、结果类型 :1165-1176、委托 `sqlite-session-store.ts:1002-1008`。
+- `queryTaskUsage` 排除 advisor：改 SQL（:572-588）或累加循环（:610-638）；**不动增量基线白名单**（:698-707）。
+- 协议结果 schema 是 `.strict()`（`shared/src/zcode-protocol/index.ts:2109-2122`），单列展示需扩 schema + handler + UI 读取点。
+
+## 6. 事件顺序
+
+```text
+步级（周期 / 阶段结论）
+  turn-loop 迭代顶 → microcompact → autoCompact → 请求前公告
+    → [接缝] collectionReason 为真？
+        否 → 跳过（恢复/重试路径）
+        是 → 过七道闸 → 取租约(turnId, modelStepCount)
+             → 冻结模型快照 → 剥思维链投影 → 只读请求
+             → 记 usage(advisor) → 发 AdvisorConsult 事件
+             → appendTurnRequestEntries(建议)
+    → requestEntries 快照 → prepareRuntimeProviderRequest → 主模型请求
+
+工具级（高危）
+  PreToolUse 钩子 → 谓词 + 去重 + 预算 → 快判请求
+    → approve/advise：additionalContext
+    → reject（仅高危）：permissionDecision deny + 理由 → 工具被拦，模型重新决策
+
+回复前
+  Stop 钩子 → 深审请求
+    → 无阻塞：空输出，正常结束
+    → 有阻塞：block + 非空 reason → 同轮续跑（≤3 次，stopHookActive 去重）
+
+失效
+  abort / 轮次切换 / compact → 丢弃建议，发 skipped 或 unavailable 事件
+  autoCompact 发生（turn-loop.ts:195）→ 顾问前缀缓存冷一次，预期全价读取
+```
+
+## 7. 缓存与成本硬约束
+
+- **禁止调用 `rebuildContextPrefix`**：它写回 contextBuilder、latestContextBuildResult 与 `messageHistory.replaceMessages`（`context-refresh.ts:62/78/95/96`），用顾问模型调它会污染主会话前缀、打断主模型缓存。
+- 前缀字节稳定三段：固定 system（自建）+ 确定性剥离投影（历史只追加）+ 尾部 prompt（`skipCacheWrite: true` 使断点落在最后一条历史消息，prompt 不进缓存）。
+- 确定性前提：顾问模型与其 capabilities 会话内不变、`toolSearch.mode` 固定、`tools` 恒 `[]`、历史只追加。换顾问模型即换字节。
+- 跳过媒体预算阶段（它会按总字节从新到旧保留、丢早期媒体，`media-budget.ts:93-135`）；超窗/超媒体 fail-open。
+- 顾问 ≠ 主模型；若将来允许同模型，则不得剥思维链。
+
+## 8. 接缝清单（实现时逐条登记到 CUSTOM.md §12）
+
+**触发侧（2 条）**
+1. `core/src/runtime/helpers/runtime-tools.ts:110-168`：注册顾问内部钩子（PreToolUse / Stop / PostToolUse / PostToolUseFailure 四个），照 `session-mailbox.ts:18-64` 形态。**注意 :131-133 无 mailbox port 时提前返回，顾问启用时必须自己保证 runner 存在。**
+2. `core/src/runtime/methods/turn-loop.ts` :208 与 :209 之间：步级咨询，整段包 `try/catch`（顾问绝不拦住主任务）。
+
+**用量侧（2–3 条）**
+3. `adapters/.../repositories/usage.ts`：新查询 + `queryTaskUsage` 排除 advisor。
+4. `contracts/src/interfaces/session-store.port.ts` + `sqlite-session-store.ts`：端口与委托。
+5. `shared/src/zcode-protocol/index.ts:2109-2122` + `server-operations.ts:3366-3402` + UI 读取点：单列展示（若 v1 只在状态行展示可省）。
+
+**呈现侧（约 8 条官方文件接缝 + 新增文件）**
+6. `contracts/src/events/session.events.ts`：枚举、payload、union。
+7. `core/src/runtime/methods/index.ts:249` 安装 + `agent-runtime.ts:843-845` 公开方法（record 方法本身新增文件，仿 `dynamic-workflow-run-progress.ts:26-48`；**core 内部直接 appendEvent，不需要 bootstrap sink 与 create-app 接线**）。
+8. `bootstrap/src/zcode-protocol-v4/product-projection.ts:2128-2129` + 新 handler（仿 :5617-5683，含水位闸）。
+9. `packages/shared/src/zcode-protocol-v4/`：新归约文件 + `snapshot.ts:584` + `delta.ts:63`。
+10. `transcript-hydration.ts:671-690`（MEMORY_ONLY 归类）+ `cold-event-merge.ts:828-831`。
+11. `packages/ui/src/v4/SessionPane.tsx`：`statusCapsules` 内挂顾问胶囊（组件与 join 文件新增）；复用官方 `StatusCapsule`，不新增胶囊行。
+12. 可选：`session-mapper.ts:366-373`（v3 剥离）、`v4-gateway.ts:1291-1300`（高频节流）、TUI 镜像。
+
+**配置侧（照 pet-settings 链路）**
+13. `shared/src/custom/advisor-settings/contract.ts`（新增）→ `shared/src/platform.ts:1132` 式可选 port → `desktop/src/preload/index.ts:289-299` → `desktop/src/renderer/src/desktopPlatform.ts:32` → `desktop/src/main/desktopMainIpcPlatform.ts:131-137` → `desktop/src/custom/advisor-settings/`（新增）→ `ui/src/custom/custom-settings/CustomSettingsSection.tsx:8-25` 加分块 + 模块内 messages。`desktop/tsconfig.main.json` 加 reference。
+
+**新增事件种类时必须人工核对的 string 判别式 switch**（tsc 不报漏支）：`shared/.../workflow-runs-reducer.ts:177-597`、`product-projection.ts:1949-2138`、`session-mapper.ts:1507-1559`、`transcript-hydration.ts:664-692`、`cold-event-merge.ts:802-816`、`tui/app-events.ts:63`、`conversation-telemetry-facts.ts:413,896`。对照：delta.op 是封闭 union + never 穷尽，tsc 强制。
+
+## 9. 验收场景
+
+可执行入口：core 回归放 `core/tests/*.test.ts`，跑 `pnpm --filter @zcode/core test`；自定义检查放 `custom/tests/`（node:test + assert/strict + tsx）；运行时场景照 `bootstrap/tests/cli-session-control/runtime-fixture.ts:23-55`（mkdtemp + 真实 SqliteSessionStore + stub modelExecutor + `ZCODE_STORAGE_DIR` 隔离 + eventSink 收事件）。
+
+| # | 场景 | 断言 |
+|---|---|---|
+| C1 | 默认关闭 | 不注册钩子、不发事件、不产生 advisor 用量行；官方测试全绿 |
+| C2 | 周期触发 | 每 N 个 model step 咨询一次；恢复/重试路径不重复咨询、不重复附件 |
+| C3 | 高危硬拦 | Bash（high/system）前 reject → 工具被拦、模型收到理由；Edit（medium）不硬拦 |
+| C4 | 回复前驳回 | block + 非空 reason → 同轮续跑；空 reason 不续跑；续跑不超过 3 次 |
+| C5 | 预算与去重 | 七道闸逐条生效；预算耗尽静默跳过并记 skipped |
+| C6 | fail-open | 顾问超时/报错/超窗 → 主任务照常完成，记 unavailable/skipped，不回退主模型；事件落库失败、投影构造抛错、记账函数自身抛错、接缝自身抛错同样只降级不打断主任务；用量库写入失败只记 warn，判定照常保留 |
+| C7 | 用量单列 | 咨询后 model_usage 有 advisor 行；`queryTaskUsage` totalTokens 与咨询前一致；应用级总量含 advisor |
+| C8 | 缓存验收 | 顾问第 2 次咨询起 `cache_read_input_tokens > 0` 且占比上升；主模型 `main_turn` 命中率开顾问前后不降 |
+| C9 | 投影确定性 | 无新历史时两次投影哈希相同；autoCompact 后允许冷一次 |
+| C10 | 两链路一致 | desktop-continuous 与 web-remote-replayable 终态逐字节一致；冷恢复重放不抬 revision；**runtime 重启后状态行继续更新**（序号取事件日志序号，不随 runtime 重置） |
+| C11 | 配置即时生效与降级 | 改文件下一次咨询即生效；文件缺失/损坏 → 默认关闭；**设置页开关能开启顾问，已开启时保存其它项不会把它关掉** |
+| C12 | 显式选模型 | 顾问模型解析成功且鉴权透传；解析失败 → unavailable，不影响主任务 |
+| C13 | 主模型未知 | 钩子层拿不到主模型（镜像与会话选择都缺）→ skip(main-model-unknown)，绝不同模型自审 |
+| C14 | 连败口径 | 同签名成功后计数清零；提示词里的 "in a row" 与实际计数一致 |
+
+C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_usage where session_id = ? and query_source = 'main_turn'`；顾问侧按 `query_source='advisor'` 查。rollout `model-io-*.jsonl` 可作交叉验证。
+
+门禁：CUSTOM.md §9 全套，`ARCHITECTURE_BASE=origin/main` 不可省；另加 `pnpm --filter @zcode/core test`、`pnpm --filter @zcode/adapters test`。当前架构基线 0 违规。
+
+## 10. 待实现期验证项（不阻塞 spec）
+
+1. GLM 各 provider 在活 catalog 的 `apiType`，决定 drop/fold 能力是否对顾问模型启用。
+2. legacy `task_token_usage_delta` 是否仍有独立 UI 消费者（v4 为权威链路）。
+3. 显式指定辅助模型（`titleGeneration.modelSelection`）**现网无生产先例**，所有注入方只传 `{}`；C12 就是为它设的。
+4. 快判/深审的推理档取值要对着活 catalog 的 `optionSpecs.reasoningLevel.values` 校准。
+
+## 11. 风险
+
+- 步级接缝落在 `turn-loop.ts` 这个高频文件，上游同步冲突概率高；接缝行压到最少并登记。
+- 呈现侧约 8 条官方文件接缝，是本功能最大的同步成本；新状态键走 `state.updated` 已省掉增量 op、能力位与旧端折叠。
+- 缓存类缺陷"功能全绿但账单悄悄涨"，靠 C8/C9 兜住。
+- 同步阻塞：快判 30s、深审 90s 上限会拉长轮次；预算与冷却是主要缓解手段。
+
+## 12. 实现与验证记录（2026-12-04）
+
+代码在 `custom/main` 工作区，**未提交**。接缝逐文件登记在 CUSTOM.md §12（7 行）。
+
+### 12.1 落地位置
+
+| 侧 | 位置 |
+| --- | --- |
+| core 触发 | `apps/zcode-cli/packages/core/src/custom/advisor/`（settings / signature / projection / conclusion / state / gates / prompt / consult / hooks / step + 四件套） |
+| 事件契约 | `contracts/src/events/session.events.ts`：枚举 `AdvisorConsult`（wire 值 `advisor_consult`）、类型、payload、union |
+| 用量 | `adapters/.../repositories/usage.ts`（`queryAdvisorUsage` + 任务级 SQL 排除）、`sqlite-session-store.ts`、`session-store.port.ts` |
+| v4 状态键 | `packages/shared/src/zcode-protocol-v4/advisor-state.ts`、`advisor-reducer.ts`，接缝在 `snapshot.ts` / `delta.ts` / `index.ts` |
+| 投影 | `bootstrap/src/zcode-protocol-v4/product-projection.ts`、`transcript-hydration.ts`、`zcode-protocol/session-mapper.ts` |
+| UI | `packages/ui/src/custom/advisor-card/`（状态行）、`custom-settings/AdvisorSettings.tsx`（设置分块） |
+| 配置 | `packages/shared/src/custom/advisor-settings/`、`packages/desktop/src/custom/advisor-settings/`、`packages/desktop/tsconfig.advisor-settings.json` |
+| 架构 | `architecture-policy.yaml`：4 个模块块（advisor-settings-protocol、desktop-advisor-settings、advisor-card、cli-advisor）+ 1 条 `unmanaged-new-file` 豁免 |
+
+### 12.2 门禁（CUSTOM.md §9）
+
+| 命令 | 结果 |
+| --- | --- |
+| `node scripts/check-workspace-freshness.mjs` | 通过：custom/main，相对 origin/main ahead 13 / behind 0 |
+| `pnpm install` | 通过：lockfile 未变 |
+| `pnpm typecheck` | 通过（exit 0） |
+| `pnpm lint` | 通过（exit 0）。根 oxlint 忽略 `apps/**`，所以 core 侧另跑 `pnpm --filter @zcode/core lint`（`oxlint src --no-ignore`，642 文件、8 个既有警告、无顾问文件）；shared / ui / desktop 侧 17 个顾问文件定向 oxlint 0 warnings / 0 errors |
+| `pnpm docs:stale-phrases:check` | 通过（2373 个文件无陈旧短语） |
+| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed` | 通过：0 违规（补上 `cli-advisor` 对 `tool-discovery` 的依赖后） |
+| `pnpm test:engineering:affected --base origin/main` | 选中 182/182，按仓库规则跳过执行；改为直接跑覆盖所改闸门的官方测试，见下 |
+| `custom/tests/` | 101 通过 / 1 失败：`product-name.test.mjs` 既有失败（期望 `ZCode Preview` 实得 `ZCode`），与本功能无关 |
+| `node custom/tools/preview-custom-ui.mjs` | 通过（7 个预览页） |
+| `node custom/tools/pet-overlay-dev.mjs --exit-after 8000` | 通过 |
+| `git grep -c [custom]` | 已与 CUSTOM.md §12 逐文件核对 |
+| `pnpm --filter @zcode/core exec vitest run tests/advisor-*.test.ts` | 4 文件 / 49 例通过（含阶段结论的 8 个纯函数用例与 3 个步级触发用例） |
+| `pnpm --filter @zcode/adapters exec vitest run tests/advisor-usage.test.ts tests/usage-query.test.ts` | 2 文件 / 8 例通过 |
+| 官方投影与冷恢复（bootstrap 6 个文件） | 364 例通过 |
+| 官方钩子与轮询（core 5 个文件） | 222 通过 / 4 失败，全在 `runtime-tool-loop.test.ts`（Windows 路径分隔符与 rewind 断言） |
+| `pnpm --filter @zcode/core test` | 33 个文件 / 76 例失败，全部是 Windows 环境问题（路径分隔符、CRLF 夹具、symlink EPERM、PDF/Poppler、adb/cmd、memory 夹具），没有顾问文件。子代理做过 A/B：把两条接缝临时关掉后全量失败集合完全相同（两次都是 34 文件 / 77 例）；我的这次少 1 例，未逐条定位 |
+| `pnpm --filter @zcode/adapters test` | 顾问相关 8 例通过；全量在 Windows 上有既有失败（symlink EPERM、缺 Git Bash、路径分隔符、5s 超时），子代理只逐条复核了 3 条 |
+
+本机 `~/.zcode/cli/advisor.json` 不存在，顾问处于默认关闭，两条 core 接缝是零行为。
+
+### 12.3 C1–C12
+
+| # | 结论 | 依据 |
+| --- | --- | --- |
+| C1 默认关闭 | 通过 | `advisor-settings.test.ts` + `advisor-consult.test.ts`：不创建 runner、不注册钩子、不发事件、不记用量；`custom/tests/advisor-settings.test.mjs`：配置缺失即默认关闭；关闭时步级接缝不加 await 边界 |
+| C2 周期与阶段结论 | 通过 | 步级用例：命中 `intervalSteps` 才咨询、第 0 步不咨询、恢复路径（`collectionReason` 为假）不咨询、Stop 续跑不咨询；间隔外遇到阶段结论按 `trigger: step` 咨询；两者同一步命中时保持 `periodic`。判定口径见 §3.1 与 12.4 第 1 条 |
+| C3 高危硬拦 | 通过 | 高危 reject → `permissionDecision: deny` 加理由；非 reject 只附 `additionalContext`；medium/workspace 工具不进咨询 |
+| C4 回复前驳回 | 通过 | reject 加非空 reason → `decision: block`；空 reason 不续跑；`stopHookActive` 时跳过。续跑上限 3 次是官方常量，本次未改，也没有单独用例 |
+| C5 预算与去重 | 通过 | 七道闸各有独立用例断言 `skipReason`（predicate、duplicate-signature、batch-lease、in-flight、min-new-tokens、cooldown、turn-budget、session-budget、projection-unchanged），跳过时发 `skipped` 事件 |
+| C6 fail-open | 通过（2026-12-05 修复后） | 模型工厂抛错、请求抛错、**事件落库抛错、投影构造抛错、记账函数自身抛错、接缝自身抛错** → `unavailable` 加 warn，主任务照常完成，绝不回退主模型；用量库写入失败只记 warn、判定照常保留。超时与超窗仍靠 `AbortSignal.timeout` 与 provider 报错 fail-open，无专门用例 |
+| C7 用量单列 | 通过 | core 断言 `querySource === advisor`；adapters 断言任务级不含顾问、应用级含顾问、`queryAdvisorUsage` 单列 |
+| C8 缓存验收 | 未执行 | 需要真实 GLM 调用与活 catalog，本环境无凭据 |
+| C9 投影确定性 | 投影部分通过 | `advisor-projection.test.ts`：同输入同哈希、剥思维链、attachment 原样保留、tool-search 公告过滤、剥空的 assistant 显式删除。autoCompact 后冷一次是预期行为，未单独验证 |
+| C10 两链路一致 | 部分通过（2026-12-05 修复后） | `custom/tests/advisor-reducer.test.mjs`：水位按事件日志序号拒重放、runtime 重启后序号不重置、终态不被迟到的 consulting 覆盖、无变化不产 delta（revision 不抬）、超限截断、畸形不抛错、状态符合协议 schema；core 侧断言 payload 不再自带 per-runtime 序号。未做 desktop-continuous 与 web-remote-replayable 的端到端逐字节比对 |
+| C11 配置即时生效与降级 | 通过（2026-12-05 修复后） | 缺失/损坏 → 默认关闭或 `invalid`；钩子回调每次重读配置、步级每轮重读；**设置页开关纳入表单语义**，能开启顾问、已开启时保存其它项不会关掉它。会话中途开启时工具级要等新会话，见 12.4 第 2 条 |
+| C12 显式选模型 | 部分通过 | 档位不在 catalog 时快判取 `values[0]`、深审取 `values[last]`；模型工厂抛错 → `unavailable`；顾问模型等于主模型 → 跳过。真实解析与鉴权透传未在活 catalog 上验证 |
+| C13 主模型未知 | 通过（2026-12-05 新增） | `advisor-consult.test.ts`：钩子镜像与会话选择都拿不到主模型 → `skipped` + `main-model-unknown`，不发请求、不自审 |
+| C14 连败口径 | 通过（2026-12-05 新增） | `advisor-consult.test.ts`：同签名失败计数累加、PostToolUse 成功后清零；提示词里的次数与实际计数一致 |
+
+### 12.4 与 spec 的偏离
+
+1. **阶段结论的判定口径是实现期定的**（§3.1 只写了「上一步有实质文本结论」）：取权威历史里最后一条 assistant 消息的可见文本，去空白后 ≥ `ADVISOR_CONCLUSION_MIN_CHARS`（200 字符）即算结论；思维链不算，附件条跳过，工具调用不影响判定。周期优先于阶段结论，第 0 步两个条件都不成立。阈值只用来排除一句话回复，真正的节流仍由七道闸的增量阈值、冷却与预算承担；因此阶段结论会让咨询比纯周期更密，每轮 3 次、每会话 12 次的预算会更快用完。
+2. **会话中途开启时工具级不生效**：工具执行器在构造期捕获 hook runner（`ToolExecutorImpl.deps` 是 `private readonly`），中途新建的 runner 只到 `runtime.hookRunner`（Stop 级）与步级。默认桌面配置没有 mailbox 端口（`ZCODE_MESSAGE_ENABLED` 未开）且 hooks 关闭时，运行时的 hook runner 本来就是 `undefined`，此时必须新会话才补得上。修它要写进官方模块的私有字段，跨同步易碎，未修。
+3. **连败阈值 = 2**（模块常量 `ADVISOR_FAILURE_THRESHOLD`）；共享设置 schema 是 strict，未加字段。
+4. **连败用独立签名命名空间** `failure:<signature>`，否则同签名的工具级快判会挡掉连败深审。
+5. **解析不出判定 → `unavailable` 加 `unparseable-response`**，不当成 approve。
+6. **闸 3 有两个原因**：`in-flight`（并发咨询）与 `batch-lease`（同批）。
+7. **模型工厂本身抛错时不记用量**（没有可归属的模型）；`generateText` 失败仍记 `status: error`。
+8. **步级接缝用同步读配置加条件 await**：异步读会把真实 IO 插进轮询循环，破坏用假时钟推进的官方用例；关闭时不给主链路加任何 await 边界。
+9. **注册期同步读配置**（官方 `createRuntimeHookRunner` 是同步的）。
+10. **增量阈值对剥后投影计数**：`estimateRuntimeEntryTokens` 不剥思维链，所以用投影自己的 token 数。
+11. **顾问呈现做会话级胶囊**（挂 `SessionPane` 的 `statusCapsules`，复用官方 `StatusCapsule` 弹层），不是 §8 第 11 条的每轮 `ConversationTurnGroup`，也不是内联可展开行（2026-12-05 二次修订：内联行展开遮挡主会话上半边）；事件刻意无 turnId。
+12. **协议单列展示延后**（§8 第 5 条允许）：`queryAdvisorUsage` 已加，但没扩 `.strict()` 的 `zcodeTaskTokenUsageResultSchema` / `v4ConversationUsageResultSchema`，也没改 `server-operations.ts` 与 UI 读取点。
+13. **shared v4 两个新文件用 `exceptions` 豁免**而不是托管模块：检查器的 `missing-module-artifact` 对每个 root 做 `path.join(root, artifact)`，文件级 roots 必然报缺四件套。
+14. **`cli-advisor` 的 requires 含 `tool-discovery`**（`projection.ts` 引用 `tool/search/history.js`，它是该模块的公开入口）。
+15. **顾问请求不追加 ModelRequest / ModelComplete 事件**，只发 `AdvisorConsult`；`recordModelUsageFact` 传 `events: []`、`networkEventStartIndex: 0`。
+16. **深审建议的标签是英文**（Missing / Change / Then continue），内容由顾问按对话语言写。
+17. **spec 里的路径与实际代码有出入**：Stop 判定在 `core/src/runtime/methods/hooks.ts`；`session-mailbox.ts` 在 `core/src/hooks/`；`streaming-tool-coordinator.ts` 在 `core/src/runtime/methods/`；`provider-registry-model-runtime.ts` 在 bootstrap 包。实现按实际代码走。
+
+### 12.5 还没验证的
+
+- C8 缓存命中：需要真实 GLM 调用与活 catalog。
+- C10 两条链路的端到端逐字节一致：需要运行时场景或打包实测。
+- C12 在活 catalog 上的模型解析与 zhipu-account 鉴权透传：`createAdvisorRequestBinding` 取 off-peak 绑定的 `requestAuth.source`，拿不到就传 undefined，账号类 provider 会抛 `ModelRequestAuthMissing` 并 fail-open。
+- C6 的超时与超窗专门用例。
+- 桌面设置页与顾问状态行的真机交互（静态预览与 SSR 用例已过）。
+- `pnpm --filter @zcode/adapters test` 全量的既有失败未逐条复核。
+- 阶段结论的 200 字符阈值没有对着真实会话的文本分布校准，只按「排除一句话回复」定的。
+
+### 12.6 代码审查发现与修复（2026-12-05）
+
+首轮实现后做了两轮独立只读审查 + 一遍接缝自查，交叉印证后确认 7 条缺陷，全部已修：
+
+| # | 缺陷 | 根因 | 修复 |
+| --- | --- | --- | --- |
+| 1 | 设置页「启用顾问」开关永远不生效，且会把已开启的顾问静默关掉 | 开关渲染在 `<form>` 的兄弟位置，`FormData` 收不到；Radix Switch 不在 form 内连隐藏 checkbox 都不渲染（`react-switch/dist/index.js:72` 用 `button.closest("form")` 判定），`data.has("enabled")` 恒为 false | 开关移进 `<form>`（与同目录先例 `PetSettings.tsx` 一致），保存后 `formRevision` 重挂载会按返回值回写显示值 |
+| 2 | 恢复会话后顾问状态行冻结 | 顾问自造 per-runtime 序号（`WeakMap<AgentRuntimeInternal>`，从 0 起），投影水位却是会话级持久；新 runtime 序号从 1 重来被判成重放 | 删掉顾问自造序号，状态键水位与排序改用事件信封的 `sequenceNumber`（会话级单调、跨 runtime 稳定）；payload 不再带 `sequence` |
+| 3 | 顾问内部故障会打断主任务 | `try` 从模型请求才开始，事件落库（`appendEvent` 会 rethrow）与投影构造在 try 之外；`turn.ts:920-926` 只有 `finally`；`inFlight` 在 try 外置位，异常时 `finally` 不执行 | 整条链路（含闸门、投影、事件、用量、租约）收进一个 `try`，`finally` 无条件复位 `inFlight` 与释放 binding；终态事件落库再包一层；步级接缝整段包 `try/catch` 只记 warn |
+| 4 | 失败的咨询占用去重签名 | 签名与预算在发请求**之前**登记，失败不回滚 | 签名改到拿到可解析判定之后登记；预算与冷却仍按实际请求计（见 §3.2 第 6 条） |
+| 5 | 钩子层可能用主模型自审 | 三条钩子路径不传 `mainModel`，回退的会话选择允许 `undefined`，`mainModel &&` 短路跳过同模型守卫 | 钩子读步级接缝同步的 `currentMainModel` 镜像；主模型仍未知时按 `main-model-unknown` 跳过，不再放行 |
+| 6 | 连败计数不清零，提示词写 `in a row` 却不实 | 只注册了 PostToolUseFailure，没有任何清零路径 | 新增 PostToolUse 钩子，同签名成功即清零 |
+| 7 | Stop 级 advise 的建议永远到不了主模型 | 只在 `reject` 时返回 `decision: "block"`，官方续跑充要条件是 block + 非空 reason，单挂 `additionalContext` 无效 | `reject` 与 `advise` 都 block 续跑（`stopHookActive` 仍防续跑循环） |
+
+另外顺手收口一条规范项：`SessionPane.tsx` 的顾问状态行改为 `ZCODE_CUSTOM_BUILD` 收口（原先无条件渲染，违反 CUSTOM.md §6）。
+
+
+### 12.7 修复轮门禁（2026-12-05）
+
+| 命令 | 结果 |
+| --- | --- |
+| `pnpm --filter @zcode/contracts build` | 通过（改 contracts 源码后必须先重建，core 的 `tsc --noEmit` 读 `dist/index.d.ts`） |
+| `pnpm typecheck` | 通过（exit 0） |
+| `pnpm lint` | 通过（exit 0）。`pnpm --filter @zcode/core lint` 0 error / 8 个既有警告；定向 oxlint 顾问 UI 与协议文件 0 warning（`SessionPane.tsx` 的 28 条都在既有官方代码里，不落在本次改动行上） |
+| `pnpm docs:stale-phrases:check` | 通过（2373 个文件） |
+| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed` | 通过：0 违规 |
+| `pnpm test:engineering:affected --base origin/main` | 选中受影响文件，按仓库规则跳过执行（exit 0） |
+| `custom/tests/` | 102 通过 / 1 失败：`product-name.test.mjs` 既有失败（期望 `ZCode Preview` 实得 `ZCode`） |
+| `pnpm --filter @zcode/core exec vitest run tests/advisor-*.test.ts` | 4 文件 / 65 例通过。新增用例覆盖：主模型未知跳过、镜像同模型拒绝自审、失败不登记去重签名、事件落库失败、投影构造失败、记账函数自身抛错、跳过路径不复位别人的 in-flight 租约、Stop advise 续跑、连败清零、payload 不带自造序号 |
+| `pnpm --filter @zcode/adapters exec vitest run tests/advisor-usage.test.ts tests/usage-query.test.ts` | 2 文件 / 8 例通过 |
+| `node custom/tools/preview-custom-ui.mjs` | 通过（7 个预览页） |
+| `node custom/tools/pet-overlay-dev.mjs --exit-after 8000` | 通过 |
+| `git grep -c [custom]` | 已与 CUSTOM.md §12 逐文件核对 |
+| `pnpm --filter @zcode/core test` | 77 例失败，全部在官方测试文件（Windows 路径分隔符、PDF/Poppler、权限、memory 夹具），无顾问文件；与首轮基线（76–77 例）一致 |
+| `node scripts/check-workspace-freshness.mjs` | **未通过（环境）**：`git fetch origin` 连不上 github.com（Connection reset / 超时）。本地 `git rev-list --left-right --count origin/main...HEAD` 仍是 ahead 13 / behind 0，基线未变 |
+
+### 12.8 实机审查修复轮（2026-12-05 第二轮）
+
+首轮门禁后在**安装版宿主**（`D:\Program Files\openZcode\ZCode`，已含顾问代码）的真实会话里取证，发现 3 条生产缺陷与 1 条呈现缺陷，全部已修：
+
+| # | 缺陷 | 根因证据 | 修复 |
+| --- | --- | --- | --- |
+| A | 工具级咨询生产必败 | PreToolUse 时刻当前批 assistant 工具调用已入历史、结果未入；投影带无结果调用发请求，AI SDK `convertToLanguageModelPrompt` 抛 `AI_MissingToolResultsError`（实机 2/2，23ms 本地失败，日志 `advisor.consult.failed_open`）。单测桩不经过该校验层，故 65 例全绿仍漏 | `buildAdvisorProjection` 先收集已有结果的调用 id，剥掉未配对调用；调用全剥且无可见正文时整条删除（`projection.ts`） |
+| B | 快判判定被截断丢弃 | 唯一成功请求 `finish_reason=length`、`output_tokens=150` 恰好卡 `fastTier.maxOutputTokens`；JSON 不完整 → `unparseable-response` | 上限 150→400（shared 默认 + 本机 advisor.json）；`parseAdvisorVerdict` 兼容截断：按 `"verdict":"…"` salvage，理由等字段只取闭合引号串（`prompt.ts`） |
+| C | 失败烧预算饿死 Stop 级 | 预算按实际请求计（§3.2#6），2 次死尝试 + 1 次截断吃光 3/轮 → Stop 深审被 `turn-budget` 跳过 | `unavailable`/aborted 终态回滚**每轮**计数（仅回滚自己取过租约的那次）；会话预算与冷却仍按实际请求计（`consult.ts`） |
+| D | 展开遮挡主会话 | 内联 Collapsible 状态行挂在会话内容区，展开占上半边（用户截图） | 改官方胶囊形态：`AdvisorStatusCapsule` 进 `SessionPane.statusCapsules`，复用 `ComposerStatusRow`/`StatusCapsule`（展开互斥、宽度折叠、Popover side=top）；弹层内容 = 原详情 + 历史 |
+
+另修首轮遗留的 2 条架构违规（`AdvisorSettings.tsx` 直接 `import type … from "@zcode/services"`）：改经 ui hook 公开导出 `ModelSelectionState` 派生 `ModelSelectionView`，custom-settings 不再依赖 services。
+
+**验证**：
+
+| 命令 | 结果 |
+| --- | --- |
+| `pnpm --filter @zcode/core exec vitest run tests/advisor-*.test.ts` | 4 文件 / 75 例通过（新增：投影配对 3 例、预算回滚 3 例、截断 salvage 4 例） |
+| `custom/tests/` 全量 | 105 通过 / 0 失败（advisor-card 改胶囊形态 9 例，含「收起态不渲染弹层」「接缝在位且旧内联行已移除」） |
+| `pnpm typecheck` / `pnpm lint` / core lint / 定向 oxlint | 通过；core 8 个既有警告不变，顾问文件 0 告警 |
+| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed` | 0 违规（修掉 AdvisorSettings 两条后） |
+| `pnpm exec oxfmt --check`（本次改动文件） | 通过；全仓 `fmt:check` 9741 文件既有失败（HEAD 的官方文件同样失败），非本次引入 |
+| 浏览器实机（vite 真实样式 + 真实官方胶囊组件 + 系统 Edge，一次性脚本测完已删） | 8/8 断言通过：胶囊与待办同排；收起态内容区底边在胶囊行上方；弹层锚在胶囊上方且不透明；含建议/历史/用量；点其它胶囊互斥关闭；点外部全关。截图留 `Temp/advisor-review/{closed,open}.png` |
+| `node custom/tools/preview-custom-ui.mjs` / `pet-overlay-dev.mjs --exit-after 8000` | 通过 |
+
+**仍未验证**：C8 缓存（首个成功样本 `cache_read=0` 且 `cache_creation=0`，32k 输入全价——需修复后第二个成功样本判定是 `skipCacheWrite`/provider 行为还是真缺陷）；C10 两链路端到端；C12 活目录鉴权；修复后的安装版需重新打包才生效（当前装机版仍是旧代码）。
