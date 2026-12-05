@@ -4,12 +4,21 @@ const reasoningLevelSchema = z.string().trim().min(1);
 const positiveInt = z.number().int().positive();
 const nonNegativeInt = z.number().int().nonnegative();
 
-/** v1 只支持 GLM 系（同厂、套餐内）；跨厂 BYOK 顾问不在范围内。 */
-const glmModelIdSchema = z.string().trim().min(1).regex(/^glm/i, "v1 顾问只支持 GLM 系模型");
+/** 顾问模型从活 catalog 选，可跨厂（2026-12-05 放开 v1 的 GLM 系限制）；必须 ≠ 主模型（consult 时校验）。 */
+const advisorModelIdSchema = z.string().trim().min(1);
 
 export const advisorTierSchema = z.strictObject({
   reasoningLevel: reasoningLevelSchema,
   maxOutputTokens: positiveInt,
+});
+
+/**
+ * 深审档另有独立预算（2026-12-05：快判曾当轮吃光共享预算，深审在装机版从未运行）。
+ * 可选 + core 侧默认（每轮 1 / 每会话 6），旧 advisor.json 缺这两键仍能解析，不会静默禁用。
+ */
+export const advisorDeepTierSchema = advisorTierSchema.extend({
+  perTurnBudget: positiveInt.optional(),
+  perSessionBudget: positiveInt.optional(),
 });
 
 /**
@@ -21,7 +30,7 @@ export const advisorSettingsSchema = z.strictObject({
   /** 顾问模型完整三元组；必须 ≠ 主模型（consult 时校验，相同时静默跳过）。 */
   model: z.strictObject({
     providerId: z.string().trim().min(1),
-    modelId: glmModelIdSchema,
+    modelId: advisorModelIdSchema,
     reasoningLevel: reasoningLevelSchema,
   }),
   /** 步级周期：每 N 个 model step 允许一次周期咨询。 */
@@ -31,9 +40,13 @@ export const advisorSettingsSchema = z.strictObject({
   cooldownSteps: nonNegativeInt,
   minNewTokens: nonNegativeInt,
   fastTier: advisorTierSchema,
-  deepTier: advisorTierSchema,
+  deepTier: advisorDeepTierSchema,
   timeoutMs: z.strictObject({ fast: positiveInt, deep: positiveInt }),
 });
+
+/** 深审独立预算默认值（core 读取缺省键时套用，与 defaultAdvisorSettings 同源）。 */
+export const ADVISOR_DEEP_TURN_BUDGET_DEFAULT = 1;
+export const ADVISOR_DEEP_SESSION_BUDGET_DEFAULT = 6;
 
 /** 表单只提交改动的顶层键；未提交的键保持原值。 */
 export const advisorSettingsUpdateSchema = advisorSettingsSchema.partial();
@@ -50,9 +63,16 @@ export const defaultAdvisorSettings: AdvisorSettings = {
   perSessionBudget: 12,
   cooldownSteps: 3,
   minNewTokens: 2000,
-  // 400 而非 150：GLM-5.4 的判定 JSON 在 150 token 内写不完，截断后整份判定被丢（2026-12-05 实机）。
-  fastTier: { reasoningLevel: "low", maxOutputTokens: 400 },
-  deepTier: { reasoningLevel: "high", maxOutputTokens: 2048 },
+  // 输出上限是"帽子"非预留：扩帽不增基础成本，只防截断。150→400（判定 JSON 写不完）→1024
+  // （实机 7 条 out 顶到 400 被 length 截断）→2048（用户定）；深审 2048→4096→16384（用户定，
+  // 给长思考+三段式建议留足余量）。实际上限仍被 resolveAdvisorMaxOutputTokens 按模型 max 与剩余窗口封顶。
+  fastTier: { reasoningLevel: "low", maxOutputTokens: 2048 },
+  deepTier: {
+    reasoningLevel: "high",
+    maxOutputTokens: 16384,
+    perTurnBudget: ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
+    perSessionBudget: ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
+  },
   timeoutMs: { fast: 30_000, deep: 90_000 },
 };
 

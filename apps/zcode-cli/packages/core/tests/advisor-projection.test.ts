@@ -29,9 +29,7 @@ describe("advisor projection", () => {
     const projection = buildAdvisorProjection(entries);
 
     expect(projection.entries).toHaveLength(1);
-    expect(projection.entries[0]?.message.content).toEqual([
-      { type: "text", text: "visible" },
-    ]);
+    expect(projection.entries[0]?.message.content).toEqual([{ type: "text", text: "visible" }]);
   });
 
   it("keeps assistants that still carry paired tool calls", () => {
@@ -159,5 +157,60 @@ describe("advisor projection", () => {
 
     expect(withReasoning.tokens).toBe(withoutReasoning.tokens);
     expect(withReasoning.hash).toBe(withoutReasoning.hash);
+  });
+
+  it("anchors cache at the last stable entry before unresolved tool calls (fast)", () => {
+    const stableAssistant = assistantEntry([{ type: "text", text: "hi" }]);
+    const stableUser = {
+      message: { role: "user", content: "do it" },
+      metadata: { source: "real_user" },
+    } as unknown as RuntimeMessageEntry;
+    const pending = {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "running" }],
+        toolCalls: [{ id: "call-1", name: "Bash", input: {} }],
+      },
+      metadata: { source: "shared_context" },
+    } as unknown as RuntimeMessageEntry;
+
+    const projection = buildAdvisorProjection([stableAssistant, stableUser, pending]);
+
+    // 待结果条目易变，断点锚到它之前的最后一条稳定条目（user），而非最后投影条目。
+    expect(projection.cacheAnchorEntry).toBe(stableUser);
+  });
+
+  it("anchors cache at the last entry when all tool calls are resolved (deep)", () => {
+    const entry = {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "done" }],
+        toolCalls: [{ id: "call-1", name: "Bash", input: {} }],
+      },
+      metadata: { source: "shared_context" },
+    } as unknown as RuntimeMessageEntry;
+    const result = {
+      message: { role: "tool", toolCallId: "call-1", toolName: "Bash", content: "ok" },
+      metadata: { source: "shared_context" },
+    } as unknown as RuntimeMessageEntry;
+
+    const projection = buildAdvisorProjection([entry, result]);
+
+    expect(projection.cacheAnchorEntry).toBe(projection.entries.at(-1));
+  });
+
+  it("has no cache anchor when the first entry is already volatile", () => {
+    const pending = {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "running" }],
+        toolCalls: [{ id: "call-1", name: "Bash", input: {} }],
+      },
+      metadata: { source: "shared_context" },
+    } as unknown as RuntimeMessageEntry;
+
+    const projection = buildAdvisorProjection([pending]);
+
+    expect(projection.cacheAnchorEntry).toBeUndefined();
   });
 });

@@ -78,3 +78,7 @@ __pycache__/
 
 # CR-01：afterPack 生成的 NSIS helper define，按架构命名，不得入库
 packages/desktop/build/generated/
+
+# 本地会话计划与临时实验目录，不入库
+/.zcode/plans/
+/Temp/

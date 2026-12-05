@@ -1,6 +1,6 @@
 # cli-advisor
 
-顾问（Advisor）：主模型之外用一个**只读**的 GLM 模型，在四个时点对完整历史做审阅并返回判定/建议。规格见 `docs/custom/advisor.md`。
+顾问（Advisor）：主模型之外用一个**只读**的 catalog 模型（可跨厂），在四个时点对完整历史做审阅并返回判定/建议。规格见 `docs/custom/advisor.md`。
 
 不变量：
 

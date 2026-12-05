@@ -185,9 +185,7 @@ function createAdvisorFixture(
   return fixture;
 }
 
-function baseRequest(
-  overrides: Partial<AdvisorConsultRequest> = {},
-): AdvisorConsultRequest {
+function baseRequest(overrides: Partial<AdvisorConsultRequest> = {}): AdvisorConsultRequest {
   return {
     modelStep: 1,
     predicateMatched: true,
@@ -207,15 +205,21 @@ function lastPayload(events: SessionEvent[]) {
   return payloads.at(-1);
 }
 
+/** 跳过现在只记 info 日志、不发事件（2026-12-05）：从 logger.info 调用里取最后一条跳过上下文。 */
+function lastSkipLog(fixture: ReturnType<typeof createAdvisorFixture>) {
+  const calls = vi.mocked(fixture.runtime.logger.info).mock.calls;
+  for (let index = calls.length - 1; index >= 0; index -= 1) {
+    const context = calls[index]?.[1] as Record<string, unknown> | undefined;
+    if (context?.event === "advisor.consult.skipped") return context;
+  }
+  return undefined;
+}
+
 async function enableAdvisorStorage(settings: AdvisorSettings = advisorSettings()): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "zcode-advisor-"));
   createdDirs.push(dir);
   await mkdir(join(dir, "cli"), { recursive: true });
-  await writeFile(
-    join(dir, "cli", "advisor.json"),
-    JSON.stringify(settings),
-    "utf8",
-  );
+  await writeFile(join(dir, "cli", "advisor.json"), JSON.stringify(settings), "utf8");
   process.env.ZCODE_STORAGE_DIR = dir;
 }
 
@@ -230,7 +234,8 @@ describe("advisor gates", () => {
 
     expect(outcome.state).toBe("skipped");
     expect(outcome.skipReason).toBe("predicate");
-    expect(lastPayload(fixture.events)?.skipReason).toBe("predicate");
+    expect(lastSkipLog(fixture)?.skipReason).toBe("predicate");
+    expect(advisorEvents(fixture.events)).toHaveLength(0);
   });
 
   it("skips a repeated tool signature", async () => {
@@ -265,11 +270,7 @@ describe("advisor gates", () => {
     const fixture = createAdvisorFixture();
     advisorRuntimeState(fixture.runtime).inFlight = true;
 
-    const outcome = await runAdvisorConsult(
-      fixture.runtime,
-      advisorSettings(),
-      baseRequest(),
-    );
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
 
     expect(outcome.skipReason).toBe("in-flight");
   });
@@ -336,11 +337,7 @@ describe("advisor gates", () => {
     const state = advisorRuntimeState(fixture.runtime);
     state.lastProjectionHash = buildAdvisorProjection(entries).hash;
 
-    const outcome = await runAdvisorConsult(
-      fixture.runtime,
-      advisorSettings(),
-      baseRequest(),
-    );
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
 
     expect(outcome.skipReason).toBe("projection-unchanged");
   });
@@ -352,11 +349,7 @@ describe("advisor consultation", () => {
       mainModel: { providerId: "zhipu", modelId: "glm-5.3" },
     });
 
-    const outcome = await runAdvisorConsult(
-      fixture.runtime,
-      advisorSettings(),
-      baseRequest(),
-    );
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
 
     expect(outcome.state).toBe("skipped");
     expect(outcome.skipReason).toBe("same-model");
@@ -382,11 +375,7 @@ describe("advisor consultation", () => {
       modelFactoryError: new Error("advisor model unavailable"),
     });
 
-    const outcome = await runAdvisorConsult(
-      fixture.runtime,
-      advisorSettings(),
-      baseRequest(),
-    );
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
 
     expect(outcome.state).toBe("unavailable");
     // 模型没建出来：按「模型不可用」记账，区别于请求发出后的 request-failed。
@@ -402,11 +391,7 @@ describe("advisor consultation", () => {
       },
     });
 
-    const outcome = await runAdvisorConsult(
-      fixture.runtime,
-      advisorSettings(),
-      baseRequest(),
-    );
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
 
     expect(outcome.state).toBe("unavailable");
     expect(fixture.usageFacts).toHaveLength(1);
@@ -417,16 +402,30 @@ describe("advisor consultation", () => {
   it("records advisor usage on success", async () => {
     const fixture = createAdvisorFixture();
 
-    const outcome = await runAdvisorConsult(
-      fixture.runtime,
-      advisorSettings(),
-      baseRequest(),
-    );
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
 
     expect(outcome.state).toBe("approved");
     expect(fixture.usageFacts).toHaveLength(1);
     expect(fixture.usageFacts[0]?.querySource).toBe("advisor");
     expect(fixture.usageFacts[0]?.status).toBe("completed");
+  });
+
+  it("gives each consult a unique usage span so rows do not overwrite", async () => {
+    const fixture = createAdvisorFixture();
+    const settings = advisorSettings();
+    await runAdvisorConsult(fixture.runtime, settings, baseRequest());
+    // 清掉 freshness 闸门让第二次咨询能发出（夹具投影静态不变）；预算分档后深审/快判各计各的。
+    const state = advisorRuntimeState(fixture.runtime);
+    state.lastProjectionHash = undefined;
+    state.lastConsultTokens = undefined;
+    state.lastConsultModelStep = undefined;
+    await runAdvisorConsult(fixture.runtime, settings, baseRequest({ modelStep: 9 }));
+
+    expect(fixture.usageFacts).toHaveLength(2);
+    const spans = fixture.usageFacts.map((fact) => fact.spanID);
+    // 行 id 由 spanId 派生：span 唯一即行 id 唯一，不再 last-write-wins 互相覆盖（2026-12-05）。
+    expect(spans[0]).not.toBe(spans[1]);
+    expect(new Set(spans).size).toBe(2);
   });
 
   it("emits a consulting event before the terminal state", async () => {
@@ -533,7 +532,11 @@ describe("advisor consultation", () => {
     const fixture = createAdvisorFixture();
     const state = advisorRuntimeState(fixture.runtime);
 
-    await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest({ signature: "sig-ok" }));
+    await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ signature: "sig-ok" }),
+    );
 
     expect(state.judgedSignatures.has("sig-ok")).toBe(true);
   });
@@ -544,7 +547,11 @@ describe("advisor consultation", () => {
       generateText: async () => {
         calls += 1;
         if (calls === 1) throw new Error("model request failed");
-        return { text: '{"verdict":"approve","reason":"ok"}', finishReason: "stop", usage: emptyUsage() };
+        return {
+          text: '{"verdict":"approve","reason":"ok"}',
+          finishReason: "stop",
+          usage: emptyUsage(),
+        };
       },
     });
     const settings = advisorSettings({ perTurnBudget: 1 });
@@ -562,7 +569,63 @@ describe("advisor consultation", () => {
       baseRequest({ modelStep: 9, tier: "deep", trigger: "stop" }),
     );
     expect(stop.state).toBe("approved");
-    expect(state.turnConsultCount).toBe(1);
+    // 深审计本档计数，不动快判计数（2026-12-05 预算分档）。
+    expect(state.turnDeepConsultCount).toBe(1);
+    expect(state.turnConsultCount).toBe(0);
+  });
+
+  it("deep review still consults when the fast turn budget is exhausted", async () => {
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"approve","reason":"ok"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const settings = advisorSettings({ perTurnBudget: 1 });
+    const state = advisorRuntimeState(fixture.runtime);
+    // 快判每轮预算已被吃光（装机版深审饿死的根因）：深审用独立预算，仍须把关。
+    state.turnConsultCount = settings.perTurnBudget;
+
+    const stop = await runAdvisorConsult(
+      fixture.runtime,
+      settings,
+      baseRequest({ modelStep: 9, tier: "deep", trigger: "stop" }),
+    );
+
+    expect(stop.state).toBe("approved");
+    expect(state.turnDeepConsultCount).toBe(1);
+    expect(state.turnConsultCount).toBe(settings.perTurnBudget);
+  });
+
+  it("deep stop review bypasses the fast freshness gates (min-new-tokens/cooldown)", async () => {
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"approve","reason":"ok"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    const state = advisorRuntimeState(fixture.runtime);
+    // 制造快判必被新鲜度闸挡下的状态：增量不足、冷却不足（dev 实测深审曾因此被跳过）。
+    state.lastConsultTokens = Number.MAX_SAFE_INTEGER;
+    state.lastConsultModelStep = 999;
+
+    const fast = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ modelStep: 9 }),
+    );
+    expect(fast.skipReason).toBe("min-new-tokens");
+
+    // 深审豁免新鲜度闸：回复前把关仍运行（防重复靠独立预算 + stopHookActive/签名）。
+    const deep = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ modelStep: 9, tier: "deep", trigger: "stop" }),
+    );
+    expect(deep.state).toBe("approved");
+    expect(state.turnDeepConsultCount).toBe(1);
   });
 
   it("rolls back the turn budget on an unparseable verdict", async () => {
@@ -732,7 +795,8 @@ describe("advisor hook mapping", () => {
 
     expect(result.additionalContexts).toEqual([]);
     expect(fixture.generateTextCalls).toBe(0);
-    expect(lastPayload(fixture.events)?.skipReason).toBe("predicate");
+    expect(lastSkipLog(fixture)?.skipReason).toBe("predicate");
+    expect(advisorEvents(fixture.events)).toHaveLength(0);
   });
 
   it("blocks the stop with a non-empty reason when the advisor rejects", async () => {
@@ -781,7 +845,8 @@ describe("advisor hook mapping", () => {
 
     expect(result.stopShouldContinue).toBeUndefined();
     expect(fixture.generateTextCalls).toBe(0);
-    expect(lastPayload(fixture.events)?.skipReason).toBe("stop-hook-active");
+    expect(lastSkipLog(fixture)?.skipReason).toBe("stop-hook-active");
+    expect(advisorEvents(fixture.events)).toHaveLength(0);
   });
 
   it("blocks the stop with the advice itself when the advisor advises", async () => {
@@ -813,7 +878,8 @@ describe("advisor hook mapping", () => {
 
     expect(result.permissionBehavior).toBeUndefined();
     expect(fixture.generateTextCalls).toBe(0);
-    expect(lastPayload(fixture.events)?.skipReason).toBe("main-model-unknown");
+    expect(lastSkipLog(fixture)?.skipReason).toBe("main-model-unknown");
+    expect(advisorEvents(fixture.events)).toHaveLength(0);
   });
 
   it("refuses to self-audit when the mirrored main model equals the advisor model", async () => {
@@ -831,7 +897,8 @@ describe("advisor hook mapping", () => {
 
     expect(result.permissionBehavior).toBeUndefined();
     expect(fixture.generateTextCalls).toBe(0);
-    expect(lastPayload(fixture.events)?.skipReason).toBe("same-model");
+    expect(lastSkipLog(fixture)?.skipReason).toBe("same-model");
+    expect(advisorEvents(fixture.events)).toHaveLength(0);
   });
 
   it("clears the failure count after the same signature succeeds", async () => {
@@ -861,7 +928,14 @@ describe("advisor hook mapping", () => {
 
 function preToolUseInput(overrides: {
   riskLevel: "low" | "medium" | "high" | "critical";
-  sideEffectScope?: "none" | "workspace" | "git" | "network" | "system" | "session" | "userInteraction";
+  sideEffectScope?:
+    | "none"
+    | "workspace"
+    | "git"
+    | "network"
+    | "system"
+    | "session"
+    | "userInteraction";
 }): HookInput {
   return {
     cwd: "C:\\workspace",
@@ -1070,4 +1144,3 @@ describe("advisor step consult", () => {
     expect(turnRequestState.entries).toHaveLength(0);
   });
 });
-

@@ -113,6 +113,28 @@ test("弹层内容：跳过原因与更早的咨询历史都在", () => {
   assert.ok(text.includes(messages.stateLabels.approved), "缺少历史状态");
 });
 
+test("历史条目可展开：每条历史是带摘要 trigger 的折叠项，收起态不渲染详情正文", () => {
+  const html = renderDetails(
+    advisorState([
+      consult({
+        consultId: "consult-old",
+        sequence: 1,
+        state: "approved",
+        trigger: "tool",
+        tier: "fast",
+        adviceText: "旧建议正文",
+      }),
+      consult({ consultId: "consult-new", sequence: 2, state: "approved", trigger: "step" }),
+    ]),
+  );
+  // 历史摘要行常驻（折叠 trigger），详情按需展开（2026-12-05 用户裁决）。
+  assert.match(html, /data-testid="advisor-card-history-item"/);
+  assert.match(html, /data-slot="collapsible-trigger"/);
+  assert.ok(textOf(html).includes(messages.triggerLabels.tool), "缺少历史触发层摘要");
+  // 收起态不渲染历史详情正文；展开后才显示（详情块与最新条目共用同一组件）。
+  assert.ok(!textOf(html).includes("旧建议正文"), "收起态不应渲染历史详情正文");
+});
+
 test("胶囊收起态：只渲染胶囊，不渲染弹层内容（展开不占内容区）", () => {
   const html = render({
     advisor: advisorState([

@@ -37,6 +37,8 @@ interface MessageProjectionInput {
   entries: readonly RuntimeMessageEntry[];
   applyCacheControl?: boolean;
   skipCacheWrite?: boolean;
+  /** 顾问专属缓存断点锚（稳定历史前缀末尾条目）；不传走主模型默认。见 provider-request-messages.ts。 */
+  cacheControlAnchorEntry?: RuntimeMessageEntry;
   model: Model;
   loadedToolCallIds?: ReadonlySet<string>;
 }
@@ -68,6 +70,7 @@ export function prepareRuntimeProviderRequest(
     loadedToolCallIds: exposure.loadedToolCallIds,
     applyCacheControl: input.applyCacheControl,
     skipCacheWrite: input.skipCacheWrite,
+    cacheControlAnchorEntry: input.cacheControlAnchorEntry,
   });
   return {
     request: {

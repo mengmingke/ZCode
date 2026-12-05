@@ -6,8 +6,15 @@
 // 规格见 docs/custom/advisor.md（§4 状态所有者、§5.3 顾问事件与状态行）。
 import { z } from "zod";
 
-/** 咨询触发层：步级周期/阶段结论、工具级高危、回复前把关、连败介入。 */
-export const advisorConsultTriggerSchema = z.enum(["step", "periodic", "tool", "stop", "failure"]);
+/** 咨询触发层：步级周期/阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教。 */
+export const advisorConsultTriggerSchema = z.enum([
+  "step",
+  "periodic",
+  "tool",
+  "stop",
+  "failure",
+  "active",
+]);
 export type AdvisorConsultTrigger = z.infer<typeof advisorConsultTriggerSchema>;
 
 /** 两档响应：快判（步级/工具级）与深审（回复前/连败）。 */

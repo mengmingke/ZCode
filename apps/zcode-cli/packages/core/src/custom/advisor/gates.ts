@@ -1,4 +1,9 @@
-import type { AdvisorSettings } from "@zcode/shared";
+import type { AdvisorConsultTier } from "@zcode/contracts";
+import {
+  ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
+  ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
+  type AdvisorSettings,
+} from "@zcode/shared";
 import type { AdvisorSkipReason } from "./contract.js";
 import type { AdvisorProjection } from "./projection.js";
 import type { AdvisorRuntimeState } from "./state.js";
@@ -16,6 +21,8 @@ export interface AdvisorGateInput {
   /** 去重签名。 */
   signature?: string;
   state: AdvisorRuntimeState;
+  /** 咨询档位：预算闸按档分流，深审不与快判共享每轮/会话预算。 */
+  tier: AdvisorConsultTier;
 }
 
 export type AdvisorGateResult = { ok: true } | { ok: false; reason: AdvisorSkipReason };
@@ -36,21 +43,44 @@ export function evaluateAdvisorGates(input: AdvisorGateInput): AdvisorGateResult
     return { ok: false, reason: "batch-lease" };
   }
 
-  const lastTokens = input.state.lastConsultTokens;
-  if (lastTokens !== undefined && input.projection.tokens - lastTokens < input.settings.minNewTokens) {
-    return { ok: false, reason: "min-new-tokens" };
+  // 新鲜度闸（增量阈值/冷却）是快判导向的防高频手段，跨档共享会饿死回复前深审：
+  // 最终回复往往不足 minNewTokens、且距上次快判不足 cooldownSteps（2026-12-05 dev 实测
+  // deep/stop 被 min-new-tokens 跳过）。深审改用独立预算 + stopHookActive/签名去重防重复，
+  // 豁免这两道闸，保证每轮回复前把关真正运行。
+  if (input.tier !== "deep") {
+    const lastTokens = input.state.lastConsultTokens;
+    if (
+      lastTokens !== undefined &&
+      input.projection.tokens - lastTokens < input.settings.minNewTokens
+    ) {
+      return { ok: false, reason: "min-new-tokens" };
+    }
+
+    const lastStep = input.state.lastConsultModelStep;
+    if (lastStep !== undefined && input.modelStep - lastStep < input.settings.cooldownSteps) {
+      return { ok: false, reason: "cooldown" };
+    }
   }
 
-  const lastStep = input.state.lastConsultModelStep;
-  if (lastStep !== undefined && input.modelStep - lastStep < input.settings.cooldownSteps) {
-    return { ok: false, reason: "cooldown" };
-  }
-
-  if (input.state.turnConsultCount >= input.settings.perTurnBudget) {
-    return { ok: false, reason: "turn-budget" };
-  }
-  if (input.state.sessionConsultCount >= input.settings.perSessionBudget) {
-    return { ok: false, reason: "session-budget" };
+  // 预算分档（2026-12-05）：深审用独立计数与限额，快判吃光自己的预算不再饿死回复前把关。
+  if (input.tier === "deep") {
+    const deepTurnBudget =
+      input.settings.deepTier.perTurnBudget ?? ADVISOR_DEEP_TURN_BUDGET_DEFAULT;
+    const deepSessionBudget =
+      input.settings.deepTier.perSessionBudget ?? ADVISOR_DEEP_SESSION_BUDGET_DEFAULT;
+    if (input.state.turnDeepConsultCount >= deepTurnBudget) {
+      return { ok: false, reason: "turn-budget" };
+    }
+    if (input.state.sessionDeepConsultCount >= deepSessionBudget) {
+      return { ok: false, reason: "session-budget" };
+    }
+  } else {
+    if (input.state.turnConsultCount >= input.settings.perTurnBudget) {
+      return { ok: false, reason: "turn-budget" };
+    }
+    if (input.state.sessionConsultCount >= input.settings.perSessionBudget) {
+      return { ok: false, reason: "session-budget" };
+    }
   }
 
   if (input.state.lastProjectionHash === input.projection.hash) {

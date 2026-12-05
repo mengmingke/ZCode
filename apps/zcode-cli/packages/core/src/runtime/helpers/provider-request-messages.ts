@@ -66,6 +66,12 @@ export function buildProviderRequestMessages(input: {
   entries: readonly RuntimeMessageEntry[];
   applyCacheControl?: boolean;
   skipCacheWrite?: boolean;
+  /**
+   * 附加可选：把 cache_control 断点锚到该输入条目对应的消息（按 originEntries 引用匹配），
+   * 而非默认的「最后一条非 system」。顾问用它把断点放在稳定历史前缀末尾，待结果尾部不进缓存
+   * （docs/custom/advisor.md §7）。不传 → 默认行为逐字节不变（主模型走这条）。
+   */
+  cacheControlAnchorEntry?: RuntimeMessageEntry;
   useMidConversationSystem?: boolean;
   /** 由模型请求能力决定；不传时不折叠、不补换行（OpenAI 兼容协议、估算与 microcompact）。 */
   foldRemindersIntoToolResults?: boolean;
@@ -148,10 +154,21 @@ export function buildProviderRequestMessages(input: {
     messages[mappedLatestRealUserMessageIndex]?.role === "tool"
       ? -1
       : mappedLatestRealUserMessageIndex;
+  // 顾问专属：按引用把锚条目定位到最终消息（合并后取包含它的最后一条），断点放稳定前缀末尾。
+  let cacheControlAnchorIndex: number | undefined;
+  if (input.cacheControlAnchorEntry !== undefined) {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (originEntries[index]!.includes(input.cacheControlAnchorEntry)) {
+        cacheControlAnchorIndex = index;
+        break;
+      }
+    }
+  }
   const cacheControlIndex =
     input.applyCacheControl === true
       ? finalizeLatestNonSystemMessageCacheControl(messages, {
           skipCacheWrite: input.skipCacheWrite === true,
+          anchorIndex: cacheControlAnchorIndex,
         })
       : undefined;
 
@@ -579,18 +596,29 @@ function modelContentToMergeBlocks(content: ModelMessageContent): ModelMessageCo
 
 function finalizeLatestNonSystemMessageCacheControl(
   messages: ModelInputMessage[],
-  options: { skipCacheWrite?: boolean } = {},
+  options: { skipCacheWrite?: boolean; anchorIndex?: number } = {},
 ): number | undefined {
   clearNonSystemMessageCacheControl(messages);
 
-  const latestIndex = findPreviousNonSystemMessageIndex(messages, messages.length - 1);
-  if (latestIndex === undefined) return undefined;
-
-  // 但不作为 cache write breakpoint，marker 应前移到 compact prompt 前的真实上下文。
-  const cacheControlIndex =
-    options.skipCacheWrite === true
-      ? findPreviousNonSystemMessageIndex(messages, latestIndex - 1)
-      : latestIndex;
+  let cacheControlIndex: number | undefined;
+  const anchor = options.anchorIndex;
+  if (
+    anchor !== undefined &&
+    anchor >= 0 &&
+    anchor < messages.length &&
+    messages[anchor]?.role !== "system"
+  ) {
+    // 顾问锚定：断点放稳定前缀末尾（锚条目对应的非 system 消息），待结果尾部 + prompt 不进缓存。
+    cacheControlIndex = anchor;
+  } else {
+    const latestIndex = findPreviousNonSystemMessageIndex(messages, messages.length - 1);
+    if (latestIndex === undefined) return undefined;
+    // 但不作为 cache write breakpoint，marker 应前移到 compact prompt 前的真实上下文。
+    cacheControlIndex =
+      options.skipCacheWrite === true
+        ? findPreviousNonSystemMessageIndex(messages, latestIndex - 1)
+        : latestIndex;
+  }
   if (cacheControlIndex === undefined) return undefined;
 
   const message = messages[cacheControlIndex]!;

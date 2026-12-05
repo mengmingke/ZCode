@@ -30,11 +30,19 @@ import type {
 } from "./contract.js";
 import { evaluateAdvisorGates } from "./gates.js";
 import { buildAdvisorProjection } from "./projection.js";
-import { ADVISOR_SYSTEM_PROMPT, buildAdvisorTierPrompt, formatAdvisorAdvice, parseAdvisorVerdict } from "./prompt.js";
+import {
+  ADVISOR_SYSTEM_PROMPT,
+  buildAdvisorTierPrompt,
+  formatAdvisorAdvice,
+  parseAdvisorVerdict,
+} from "./prompt.js";
 import { advisorRuntimeState } from "./state.js";
 
 /** 一次咨询的稳定身份：consulting 与终态事件共用它，投影按它合并成同一条。 */
-type AdvisorEventIdentity = Pick<AdvisorConsultPayload, "consultId" | "sessionId" | "tier" | "trigger">;
+type AdvisorEventIdentity = Pick<
+  AdvisorConsultPayload,
+  "consultId" | "sessionId" | "tier" | "trigger"
+>;
 
 /** 模型工厂的进展：区分「顾问自身故障」「模型不可用」「请求失败」三种 fail-open 原因。 */
 type AdvisorModelPhase = "not-attempted" | "unavailable" | "ready";
@@ -62,6 +70,14 @@ export async function runAdvisorConsult(
     tier: request.tier,
     trigger: request.trigger,
   };
+  // 用量行独立 span（2026-12-05）：recordModelUsageFact 的 logicalRequestId 回退 traceContext.spanId，
+  // 沿用恒定的 rootTraceContext.spanId 会让全 session 顾问行共用一个 id，被 INSERT OR REPLACE
+  // 互相覆盖（live 验证同 id 先后呈现多次咨询数据）。用 consultId 作 span：行 id 唯一、span 语义
+  // 正确；traceId 仍归 root 保持关联。事件追加仍用 rootTraceContext（出回合，无 turnId）。
+  const usageTraceContext: TraceContext = {
+    ...runtime.rootTraceContext,
+    spanId: identity.consultId,
+  };
   // 网络状态事件只进本地数组（statusSink 不落库），供 recordModelUsageFact 读失败用量；
   // 顾问不向会话事件流追加 ModelRequest / ModelComplete。
   const events: SessionEvent[] = [];
@@ -88,7 +104,9 @@ export async function runAdvisorConsult(
     }
 
     // 历史真相在 messageHistory；顾问只读借用，跨 await 前先浅快照。
-    const projection = buildAdvisorProjection([...runtime.messageHistory.borrowReadOnlyRuntimeEntries()]);
+    const projection = buildAdvisorProjection([
+      ...runtime.messageHistory.borrowReadOnlyRuntimeEntries(),
+    ]);
     const gate = evaluateAdvisorGates({
       batchKey: request.batchKey,
       modelStep: request.modelStep,
@@ -97,15 +115,22 @@ export async function runAdvisorConsult(
       settings,
       signature: request.signature,
       state,
+      tier: request.tier,
     });
     if (!gate.ok) return await skipAdvisorConsult(runtime, identity, gate.reason);
 
     // 取租约：同一时刻只允许一个咨询。预算与冷却按**实际发出的请求**计（含失败），防止对
     // 不可用的顾问模型无限重试；去重签名等拿到可解析判定后再登记（审查缺陷 4）。
+    // 预算分档（2026-12-05）：快判与深审各计各的，深审不再被快判当轮吃光预算饿死。
     state.inFlight = true;
     leaseAcquired = true;
-    state.turnConsultCount += 1;
-    state.sessionConsultCount += 1;
+    if (request.tier === "deep") {
+      state.turnDeepConsultCount += 1;
+      state.sessionDeepConsultCount += 1;
+    } else {
+      state.turnConsultCount += 1;
+      state.sessionConsultCount += 1;
+    }
     state.lastConsultModelStep = request.modelStep;
     if (request.batchKey) state.batchLeaseKey = request.batchKey;
 
@@ -139,14 +164,18 @@ export async function runAdvisorConsult(
       result,
       startedAt,
       status: "completed",
-      traceContext: runtime.rootTraceContext,
+      traceContext: usageTraceContext,
     });
     const usage = advisorUsageOf(result.usage);
     const reasoningText = advisorReasoningText(result);
     const verdict = parseAdvisorVerdict(result.text);
     if (!verdict) {
-      // 解析不出判定：不给建议也不拦主任务，按不可用记账；不占每轮预算（见 catch 同口径）。
-      state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
+      // 解析不出判定：不给建议也不拦主任务，按不可用记账；不占本档每轮预算（见 catch 同口径）。
+      if (request.tier === "deep") {
+        state.turnDeepConsultCount = Math.max(0, state.turnDeepConsultCount - 1);
+      } else {
+        state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
+      }
       await emitAdvisorEvent(runtime, {
         ...identity,
         state: "unavailable",
@@ -189,8 +218,14 @@ export async function runAdvisorConsult(
     const skipReason = advisorFailureReason(runtime, request, error, modelPhase);
     // 失败/中断的咨询没有产出判定：回滚每轮预算，否则工具级死尝试会吃光预算、饿死 Stop 级把关
     // （2026-12-05 实机）。会话预算与冷却仍按实际请求计，继续兜住对不可用模型的重试。
-    // 只回滚自己取过租约的那次：计数前的异常（投影/闸门抛错）不能减别人的预算。
-    if (leaseAcquired) state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
+    // 只回滚自己取过租约的那次：计数前的异常（投影/闸门抛错）不能减别人的预算。回滚只动本档计数。
+    if (leaseAcquired) {
+      if (request.tier === "deep") {
+        state.turnDeepConsultCount = Math.max(0, state.turnDeepConsultCount - 1);
+      } else {
+        state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
+      }
+    }
     if (model) {
       // 用量记账本身失败也不能让顾问异常冒到主任务：再包一层。
       try {
@@ -202,7 +237,7 @@ export async function runAdvisorConsult(
           querySource: "advisor",
           startedAt,
           status: skipReason === "aborted" ? "cancelled" : "error",
-          traceContext: runtime.rootTraceContext,
+          traceContext: usageTraceContext,
         });
       } catch (usageError) {
         runtime.logger?.warn("Advisor usage fact could not be recorded", {
@@ -250,13 +285,23 @@ export async function runAdvisorConsult(
   }
 }
 
-/** 静默跳过：发一条 skipped 事件。事件落库失败由外层 try 兜成 unavailable，不冒到主任务。 */
-async function skipAdvisorConsult(
+/**
+ * 跳过：只记 info 日志（落盘可定位），**不发顾问事件**。skipped 事件曾全量进弹框刷屏，
+ * 用户裁决跳过只留日志（2026-12-05）。返回值仍带 skipped，调用方据此不注入建议。
+ */
+function skipAdvisorConsult(
   runtime: AgentRuntimeInternal,
   identity: AdvisorEventIdentity,
   skipReason: AdvisorSkipReason,
-): Promise<AdvisorConsultOutcome> {
-  await emitAdvisorEvent(runtime, { ...identity, state: "skipped", skipReason });
+): AdvisorConsultOutcome {
+  runtime.logger?.info("Advisor consultation skipped", {
+    event: "advisor.consult.skipped",
+    module: "core.runtime",
+    sessionId: identity.sessionId,
+    skipReason,
+    tier: identity.tier,
+    trigger: identity.trigger,
+  });
   return { state: "skipped", skipReason };
 }
 
@@ -295,9 +340,20 @@ function createAdvisorModel(
   const base = createRuntimeModel(runtime, { selection, requestDependencies });
   const values = base.optionSpecs.reasoningLevel.values;
   const tierConfig = tier === "fast" ? settings.fastTier : settings.deepTier;
-  return base.bind({
-    reasoningLevel: resolveAdvisorReasoningLevel(tier, tierConfig.reasoningLevel, values),
-  });
+  const reasoningLevel = resolveAdvisorReasoningLevel(tier, tierConfig.reasoningLevel, values);
+  // 配置档不在模型目录时回退（快判取最低、深审取最高）。静默回退曾让 medium→low 被误判为缺陷
+  // （2026-12-05）：记 warn 可定位；设置页档位已对齐活 catalog，从源头避免选到不支持的档。
+  if (!values.includes(tierConfig.reasoningLevel)) {
+    runtime.logger?.warn("Advisor reasoning level not in model catalog, fell back", {
+      configured: tierConfig.reasoningLevel,
+      event: "advisor.model.reasoning_fallback",
+      module: "core.runtime",
+      resolved: reasoningLevel,
+      sessionId: runtime.sessionId,
+      tier,
+    });
+  }
+  return base.bind({ reasoningLevel });
 }
 
 function resolveAdvisorReasoningLevel(
@@ -334,7 +390,7 @@ async function requestAdvisorText(
     events: SessionEvent[];
     maxOutputTokens: number;
     model: Model;
-    projection: { entries: RuntimeMessageEntry[] };
+    projection: { entries: RuntimeMessageEntry[]; cacheAnchorEntry?: RuntimeMessageEntry };
     question: string;
     tier: AdvisorConsultTier;
     traceContext: TraceContext;
@@ -346,6 +402,8 @@ async function requestAdvisorText(
     tools: [],
     applyCacheControl: true,
     skipCacheWrite: true,
+    // 断点锚到稳定历史前缀末尾：快判剥待结果工具调用使最后投影条目易变，锚稳定条才能跨咨询复用缓存。
+    cacheControlAnchorEntry: input.projection.cacheAnchorEntry,
     prompt: buildAdvisorTierPrompt(input.tier, input.question),
   });
   using statusSink = runtime.createModelStatusSink(input.traceContext, input.events, {

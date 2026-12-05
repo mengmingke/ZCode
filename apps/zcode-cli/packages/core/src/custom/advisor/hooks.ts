@@ -12,7 +12,7 @@ import type { HookRegistration, HookRunner } from "../../hooks/types.js";
 import type { AgentRuntimeInternal } from "../../runtime/internal.js";
 import { getCurrentTraceContext } from "../../runtime/deps.js";
 import { isStaleBranchRuntimeTaskEvent } from "../../runtime/methods/runtime-command-generation.js";
-import { emitAdvisorEvent, runAdvisorConsult } from "./consult.js";
+import { runAdvisorConsult } from "./consult.js";
 import { readAdvisorSettings, readAdvisorSettingsSync } from "./settings.js";
 import { buildAdvisorToolCallSignature } from "./signature.js";
 import { advisorRuntimeState } from "./state.js";
@@ -281,18 +281,19 @@ async function runFailureAdvisor(
   return undefined;
 }
 
-async function emitAdvisorSkip(
+/** 跳过只记 info 日志，不发顾问事件（与 consult.ts skipAdvisorConsult 同口径，2026-12-05）。 */
+function emitAdvisorSkip(
   runtime: AgentRuntimeInternal,
   sessionId: SessionId,
   tier: "fast" | "deep",
   trigger: "step" | "periodic" | "tool" | "stop" | "failure",
   skipReason: string,
-): Promise<void> {
-  await emitAdvisorEvent(runtime, {
-    consultId: `advisor_${crypto.randomUUID()}`,
+): void {
+  runtime.logger?.info("Advisor consultation skipped", {
+    event: "advisor.consult.skipped",
+    module: "core.runtime",
     sessionId,
     skipReason,
-    state: "skipped",
     tier,
     trigger,
   });

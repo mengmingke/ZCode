@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
+  ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
   defaultAdvisorSettings,
   type AdvisorSettings,
   type AdvisorSettingsResult,
   type AdvisorSettingsUpdate,
 } from "@zcode/shared";
 import { useModelSelectionView, type ModelSelectionState } from "@/hooks/useModelSelectionView.js";
+import { resolveModelThoughtOption } from "@/lib/modelThoughtOption.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import {
@@ -25,12 +28,6 @@ type Messages = ReturnType<typeof customSettingsMessages>;
 /** 活 catalog 视图类型经 ui hook 的公开导出派生：custom-settings 不直接依赖 services 实现。 */
 type ModelSelectionView = Extract<ModelSelectionState, { status: "ready" }>["view"];
 
-/**
- * 顾问档位推理档。活 catalog 的档位由 core 在咨询时校验（取值不在 catalog 内会降级为不可用），
- * 这里给出常用三档；配置文件里写了别的值时原样保留并可选。
- */
-const REASONING_LEVELS = ["low", "medium", "high"];
-
 const modelKey = (model: { providerId: string; modelId: string }) =>
   `${model.providerId}/${model.modelId}`;
 
@@ -42,25 +39,41 @@ interface AdvisorModelOption {
   modelId: string;
 }
 
-/** v1 合同限定 GLM 系（advisorSettingsSchema 的 glmModelIdSchema）；清单来自活 catalog。 */
-const GLM_MODEL_ID_PATTERN = /^glm/i;
-
-/** 主会话模型选择接口（ModelSelectionView）的 GLM 系选项，与 composer 模型菜单同一活 catalog。 */
+/** 主会话模型选择接口（ModelSelectionView）的全部选项，与 composer 模型菜单同一活 catalog（2026-12-05 放开 GLM 系限制）。 */
 function advisorCatalogOptions(view: ModelSelectionView): AdvisorModelOption[] {
   return view.providers.flatMap((provider) =>
-    provider.models
-      .filter((model) => GLM_MODEL_ID_PATTERN.test(model.modelId))
-      .map((model) => ({
-        value: modelKey({ providerId: provider.providerId, modelId: model.modelId }),
-        label: model.modelId,
-        providerId: provider.providerId,
-        modelId: model.modelId,
-      })),
+    provider.models.map((model) => ({
+      value: modelKey({ providerId: provider.providerId, modelId: model.modelId }),
+      label: model.modelId,
+      providerId: provider.providerId,
+      modelId: model.modelId,
+    })),
   );
 }
 
-function reasoningOptions(current: string): { value: string; label: string }[] {
-  const options = REASONING_LEVELS.map((level) => ({ value: level, label: level }));
+/**
+ * 顾问推理档对齐主会话模型设置（2026-12-05）：档位来自活 catalog 中所选顾问模型的真实
+ * optionSpecs.reasoningLevel.values（复用 resolveModelThoughtOption），不再硬编码三档——
+ * 硬编码会让用户选到模型不支持的档（如 GLM-5.4 无 medium），core 静默回退被误判为缺陷。
+ * catalog 未就绪或模型无档位目录时保留存档值可选，避免下拉空。
+ */
+function reasoningOptionsForModel(
+  view: ModelSelectionView | null,
+  model: { providerId: string; modelId: string },
+  current: string,
+): { value: string; label: string }[] {
+  const thought = view
+    ? resolveModelThoughtOption({
+        modelSelectionView: view,
+        providerId: model.providerId,
+        modelId: model.modelId,
+        currentValue: current,
+      })
+    : null;
+  const options = (thought?.options ?? []).map((option) => ({
+    value: option.value,
+    label: option.name,
+  }));
   return options.some((option) => option.value === current)
     ? options
     : [{ value: current, label: current }, ...options];
@@ -89,6 +102,8 @@ function getChanges(
   const minNewTokens = readInt(data, "minNewTokens");
   const fastMaxOutputTokens = readInt(data, "fastMaxOutputTokens");
   const deepMaxOutputTokens = readInt(data, "deepMaxOutputTokens");
+  const deepPerTurnBudget = readInt(data, "deepPerTurnBudget");
+  const deepPerSessionBudget = readInt(data, "deepPerSessionBudget");
   const timeoutFast = readInt(data, "timeoutFast");
   const timeoutDeep = readInt(data, "timeoutDeep");
   if (
@@ -99,6 +114,8 @@ function getChanges(
     minNewTokens === undefined ||
     fastMaxOutputTokens === undefined ||
     deepMaxOutputTokens === undefined ||
+    deepPerTurnBudget === undefined ||
+    deepPerSessionBudget === undefined ||
     timeoutFast === undefined ||
     timeoutDeep === undefined ||
     intervalSteps < 1 ||
@@ -108,6 +125,8 @@ function getChanges(
     minNewTokens < 0 ||
     fastMaxOutputTokens < 1 ||
     deepMaxOutputTokens < 1 ||
+    deepPerTurnBudget < 1 ||
+    deepPerSessionBudget < 1 ||
     timeoutFast < 1 ||
     timeoutDeep < 1
   ) {
@@ -145,11 +164,21 @@ function getChanges(
     changes.fastTier = { reasoningLevel: fastReasoningLevel, maxOutputTokens: fastMaxOutputTokens };
   }
   const deepReasoningLevel = String(data.get("deepReasoningLevel") ?? base.deepTier.reasoningLevel);
+  const baseDeepTurnBudget = base.deepTier.perTurnBudget ?? ADVISOR_DEEP_TURN_BUDGET_DEFAULT;
+  const baseDeepSessionBudget =
+    base.deepTier.perSessionBudget ?? ADVISOR_DEEP_SESSION_BUDGET_DEFAULT;
   if (
     deepReasoningLevel !== base.deepTier.reasoningLevel ||
-    deepMaxOutputTokens !== base.deepTier.maxOutputTokens
+    deepMaxOutputTokens !== base.deepTier.maxOutputTokens ||
+    deepPerTurnBudget !== baseDeepTurnBudget ||
+    deepPerSessionBudget !== baseDeepSessionBudget
   ) {
-    changes.deepTier = { reasoningLevel: deepReasoningLevel, maxOutputTokens: deepMaxOutputTokens };
+    changes.deepTier = {
+      reasoningLevel: deepReasoningLevel,
+      maxOutputTokens: deepMaxOutputTokens,
+      perTurnBudget: deepPerTurnBudget,
+      perSessionBudget: deepPerSessionBudget,
+    };
   }
   if (timeoutFast !== base.timeoutMs.fast || timeoutDeep !== base.timeoutMs.deep) {
     changes.timeoutMs = { fast: timeoutFast, deep: timeoutDeep };
@@ -416,7 +445,7 @@ export function AdvisorSettings({
           name="fastReasoningLevel"
           label={messages.advisorFastReasoning}
           value={base.fastTier.reasoningLevel}
-          options={reasoningOptions(base.fastTier.reasoningLevel)}
+          options={reasoningOptionsForModel(view, base.model, base.fastTier.reasoningLevel)}
           disabled={saving}
         />
         <AdvisorNumber
@@ -430,13 +459,27 @@ export function AdvisorSettings({
           name="deepReasoningLevel"
           label={messages.advisorDeepReasoning}
           value={base.deepTier.reasoningLevel}
-          options={reasoningOptions(base.deepTier.reasoningLevel)}
+          options={reasoningOptionsForModel(view, base.model, base.deepTier.reasoningLevel)}
           disabled={saving}
         />
         <AdvisorNumber
           name="deepMaxOutputTokens"
           label={messages.advisorDeepMaxOutput}
           value={base.deepTier.maxOutputTokens}
+          min={1}
+          disabled={saving}
+        />
+        <AdvisorNumber
+          name="deepPerTurnBudget"
+          label={messages.advisorDeepPerTurnBudget}
+          value={base.deepTier.perTurnBudget ?? ADVISOR_DEEP_TURN_BUDGET_DEFAULT}
+          min={1}
+          disabled={saving}
+        />
+        <AdvisorNumber
+          name="deepPerSessionBudget"
+          label={messages.advisorDeepPerSessionBudget}
+          value={base.deepTier.perSessionBudget ?? ADVISOR_DEEP_SESSION_BUDGET_DEFAULT}
           min={1}
           disabled={saving}
         />

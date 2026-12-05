@@ -79,6 +79,34 @@ describe("advisor settings", () => {
     expect(parseAdvisorSettings(JSON.stringify({ enabled: true }))).toBeUndefined();
   });
 
+  it("accepts a non-GLM advisor model (GLM restriction lifted 2026-12-05)", () => {
+    const crossVendor = {
+      ...defaultAdvisorSettings,
+      model: {
+        providerId: "account:alibaba-model-studio-cn",
+        modelId: "qwen4-max",
+        reasoningLevel: "high",
+      },
+    };
+    const parsed = parseAdvisorSettings(JSON.stringify(crossVendor));
+    expect(parsed?.model.modelId).toBe("qwen4-max");
+  });
+
+  it("accepts a legacy deepTier without independent budgets (backward compatible)", () => {
+    // 旧 advisor.json 的 deepTier 没有预算键：可选字段缺省仍能解析，不会静默禁用顾问。
+    const legacy = {
+      ...defaultAdvisorSettings,
+      deepTier: { reasoningLevel: "high", maxOutputTokens: 2048 },
+    };
+    const parsed = parseAdvisorSettings(JSON.stringify(legacy));
+    expect(parsed).toBeDefined();
+    expect(parsed?.deepTier.perTurnBudget).toBeUndefined();
+    expect(parsed?.deepTier.perSessionBudget).toBeUndefined();
+    // 默认配置带深审独立预算（每轮 1 / 每会话 6），core 缺省时套用同源默认。
+    expect(defaultAdvisorSettings.deepTier.perTurnBudget).toBe(1);
+    expect(defaultAdvisorSettings.deepTier.perSessionBudget).toBe(6);
+  });
+
   it("does not register hooks or create a runner when the advisor is disabled", async () => {
     // 显式隔离到空存储目录：配置文件缺失即禁用，不依赖宿主机真实 ~/.zcode 的状态。
     const dir = await makeStorageDir();

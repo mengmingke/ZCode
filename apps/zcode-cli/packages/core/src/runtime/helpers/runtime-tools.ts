@@ -24,7 +24,12 @@ import {
 } from "./tool-allowlist.js";
 import { isStaleBranchRuntimeTaskEvent } from "../methods/runtime-command-generation.js";
 // [custom] cli-advisor
-import { createAdvisorHookRunner, registerAdvisorHooks } from "../../custom/advisor/index.js";
+import {
+  createAdvisorConsultTool,
+  createAdvisorHookRunner,
+  readAdvisorSettingsSync,
+  registerAdvisorHooks,
+} from "../../custom/advisor/index.js";
 import { resolveEnabledProjectMemoryRoot } from "./project-memory.js";
 import { sessionHasLoadedSkill } from "../../agent/loaded-skills.js";
 import { sessionControlForRuntime } from "../../tool/session-control/contract.js";
@@ -107,6 +112,10 @@ function registerRuntimeBuiltInTools(runtime: AgentRuntimeInternal, deps: AgentR
     // 里与 turn 级名单合并，见 tool-allowlist.ts 的根因注释。
     disallowedTools: resolveRuntimeDisallowedTools(runtime.config),
   });
+  // [custom] cli-advisor：主模型主动请教工具，顾问启用时曝光（docs/custom/advisor.md §3.7）。
+  if (readAdvisorSettingsSync()?.enabled) {
+    runtime.registry.register(createAdvisorConsultTool(runtime), { silentDuplicateWarning: true });
+  }
 }
 
 function createRuntimeHookRunner(

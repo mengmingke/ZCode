@@ -15,10 +15,14 @@ export interface AdvisorRuntimeState {
   currentModelStep: number;
   /** 当前轮 id；换轮时重置轮内预算与冷却。 */
   currentTurnId?: string;
-  /** 本轮已咨询次数（perTurnBudget）。 */
+  /** 本轮快判已咨询次数（perTurnBudget，步级+工具级）。 */
   turnConsultCount: number;
-  /** 本会话已咨询次数（perSessionBudget）。 */
+  /** 本会话快判已咨询次数（perSessionBudget）。 */
   sessionConsultCount: number;
+  /** 本轮深审已咨询次数（deepTier.perTurnBudget，回复前+连败）；与快判分档，互不挤占。 */
+  turnDeepConsultCount: number;
+  /** 本会话深审已咨询次数（deepTier.perSessionBudget）。 */
+  sessionDeepConsultCount: number;
   /** 上次咨询所在的 model step（冷却口径）。 */
   lastConsultModelStep?: number;
   /** 上次咨询时的投影 token 估算（增量口径）。 */
@@ -52,7 +56,9 @@ export function advisorRuntimeState(runtime: AgentRuntimeInternal): AdvisorRunti
     lastConsultTokens: undefined,
     lastProjectionHash: undefined,
     sessionConsultCount: 0,
+    sessionDeepConsultCount: 0,
     turnConsultCount: 0,
+    turnDeepConsultCount: 0,
   };
   runtimeStates.set(runtime, created);
   return created;
@@ -63,5 +69,6 @@ export function syncAdvisorTurnScope(state: AdvisorRuntimeState, turnId?: string
   if (state.currentTurnId === turnId) return;
   state.currentTurnId = turnId;
   state.turnConsultCount = 0;
+  state.turnDeepConsultCount = 0;
   state.lastConsultModelStep = undefined;
 }

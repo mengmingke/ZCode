@@ -1090,8 +1090,8 @@ export interface DynamicWorkflowRunProgressPayload {
   launchInputId?: string;
 }
 
-/** 顾问咨询的触发层：步级周期 / 阶段结论、工具级高危、回复前把关、连败介入。 */ // [custom] cli-advisor
-export type AdvisorConsultTrigger = "step" | "periodic" | "tool" | "stop" | "failure";
+/** 顾问咨询的触发层：步级周期 / 阶段结论、工具级高危、回复前把关、连败介入、主模型主动请教。 */ // [custom] cli-advisor
+export type AdvisorConsultTrigger = "step" | "periodic" | "tool" | "stop" | "failure" | "active";
 
 /** 两档响应：快判（步级 / 工具级）与深审（回复前 / 连败）。 */
 export type AdvisorConsultTier = "fast" | "deep";

@@ -25,3 +25,4 @@ export {
   registerAdvisorHooks,
 } from "./hooks.js";
 export { runAdvisorStepConsult } from "./step.js";
+export { CONSULT_ADVISOR_TOOL_NAME, createAdvisorConsultTool } from "./consult-tool.js";

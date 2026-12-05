@@ -357,6 +357,65 @@ describe("buildProviderRequestMessages", () => {
     expect(result.diagnostics.latestRealUserMessageIndex).toBe(2);
   });
 
+  it("anchors cache control at the given entry instead of the default tail (advisor)", () => {
+    const entries = [
+      entry(user("stable first")),
+      entry(assistant("reply")),
+      entry(user("stable second")),
+      entry(assistant("volatile tail")),
+    ] satisfies RuntimeMessageEntry[];
+
+    // 顾问把断点锚到稳定前缀末尾（第一条），待结果尾部不进缓存；默认 skipCacheWrite 会选倒数第二条。
+    const anchored = buildProviderRequestMessages({
+      entries,
+      applyCacheControl: true,
+      skipCacheWrite: true,
+      cacheControlAnchorEntry: entries[0],
+    });
+
+    expect(anchored.diagnostics.cacheControlIndex).toBe(0);
+    expect(anchored.messages[0]?.cacheControl).toEqual({ type: "ephemeral" });
+    expect(anchored.messages[3]?.cacheControl).toBeUndefined();
+  });
+
+  it("keeps the default breakpoint when no anchor entry is given (main model)", () => {
+    const entries = [
+      entry(user("stable first")),
+      entry(assistant("reply")),
+      entry(user("stable second")),
+      entry(assistant("volatile tail")),
+    ] satisfies RuntimeMessageEntry[];
+
+    const result = buildProviderRequestMessages({
+      entries,
+      applyCacheControl: true,
+      skipCacheWrite: true,
+    });
+
+    // 默认：skipCacheWrite → 倒数第二条非 system，主模型行为逐字节不变。
+    expect(result.diagnostics.cacheControlIndex).toBe(2);
+    expect(result.messages[2]?.cacheControl).toEqual({ type: "ephemeral" });
+  });
+
+  it("falls back to the default breakpoint when the anchor entry is absent", () => {
+    const entries = [
+      entry(user("stable first")),
+      entry(assistant("reply")),
+      entry(user("stable second")),
+      entry(assistant("volatile tail")),
+    ] satisfies RuntimeMessageEntry[];
+    const missing = entry(user("not in this request"));
+
+    const result = buildProviderRequestMessages({
+      entries,
+      applyCacheControl: true,
+      skipCacheWrite: true,
+      cacheControlAnchorEntry: missing,
+    });
+
+    expect(result.diagnostics.cacheControlIndex).toBe(2);
+  });
+
   it("ends the user text right before a real user input with a newline", () => {
     const entries = [
       attachment("context_prefix", "instructions"),

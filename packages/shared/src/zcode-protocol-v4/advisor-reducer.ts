@@ -17,7 +17,7 @@ import {
   type AdvisorState,
 } from "./advisor-state.js";
 
-const TRIGGERS = ["step", "periodic", "tool", "stop", "failure"] as const;
+const TRIGGERS = ["step", "periodic", "tool", "stop", "failure", "active"] as const;
 const TIERS = ["fast", "deep"] as const;
 const STATES = ["consulting", "approved", "rejected", "advised", "skipped", "unavailable"] as const;
 const VERDICTS = ["approve", "reject", "advise"] as const;
