@@ -21,7 +21,6 @@ export type AdvisorSkipReason =
   | "min-new-tokens"
   | "cooldown"
   | "turn-budget"
-  | "session-budget"
   | "projection-unchanged"
   | "stop-hook-active"
   | "failure-threshold"

@@ -6,10 +6,17 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import {
+  DESKTOP_PET_GLOBALS_DEFAULTS,
   DesktopPetSettingsChannels,
+  desktopPetFontSchema,
+  desktopPetPhysicsSchema,
+  desktopPetScopeSchema,
   desktopPetSettingsSchema,
   desktopPetUpdateSchema,
+  type DesktopPetGlobals,
   type DesktopPetLaunchResult,
+  type DesktopPetScope,
+  type DesktopPetScopeResult,
   type DesktopPetSettingsResult,
 } from "@zcode/shared";
 import type { DesktopPetSettingsPort } from "./contract.js";
@@ -22,6 +29,25 @@ const LAUNCH_POLL_MS = 500;
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Runtime = { port: number; token: string };
+
+/**
+ * 显示范围（appOnly）的状态所有者是 pet-overlay（窗口模块）；本模块只转发设置页命令，
+ * 不落副本。main 接缝在创建 controller 后调用 bindPetOverlayScope 注入。
+ *
+ * 这里用结构化最小接口而不是 import pet-overlay 的控制器类型：本模块有独立 tsconfig
+ * （rootDir 限定在 src/custom/pet-settings），跨 project 类型导入会被 tsc 判为越界。
+ */
+interface PetOverlayScopeBinding {
+  isRunning(): boolean;
+  readScope(): DesktopPetScope;
+  updateScope(input: DesktopPetScope): DesktopPetScope;
+}
+
+let overlayScope: PetOverlayScopeBinding | undefined;
+
+export function bindPetOverlayScope(controller: PetOverlayScopeBinding | undefined): void {
+  overlayScope = controller;
+}
 
 async function readRuntime(runtimeFile: string): Promise<Runtime | undefined> {
   try {
@@ -115,6 +141,33 @@ function parsePets(config: unknown) {
   return { byEntry, settings, ownerOf };
 }
 
+/**
+ * 全局字段（通知 / 锁定当前屏幕 / 物理 / 字体）只认 main 条目——host 把用户层写在
+ * main-config.jsonc 顶层的值当作所有条目的默认值，渲染端也只读 merged.main.*。
+ * host 的 GET 已把非法值归一为内置默认，这里再兜一层：某段解析不了就用内置默认，
+ * 避免一个坏字段把整个桌宠面板打不开（写入时表单始终提交完整对象，不会写出半段）。
+ */
+function parseGlobals(config: unknown): DesktopPetGlobals {
+  const main = (config as { main?: Record<string, unknown> } | null)?.main;
+  const raw = main && typeof main === "object" ? main : {};
+  const physics = desktopPetPhysicsSchema.safeParse(
+    raw.physics ?? DESKTOP_PET_GLOBALS_DEFAULTS.physics,
+  );
+  const font = desktopPetFontSchema.safeParse(raw.font ?? DESKTOP_PET_GLOBALS_DEFAULTS.font);
+  return {
+    notificationsEnabled:
+      typeof raw.notificationsEnabled === "boolean"
+        ? raw.notificationsEnabled
+        : DESKTOP_PET_GLOBALS_DEFAULTS.notificationsEnabled,
+    confineToScreen:
+      typeof raw.confineToScreen === "boolean"
+        ? raw.confineToScreen
+        : DESKTOP_PET_GLOBALS_DEFAULTS.confineToScreen,
+    physics: physics.success ? physics.data : DESKTOP_PET_GLOBALS_DEFAULTS.physics,
+    font: font.success ? font.data : DESKTOP_PET_GLOBALS_DEFAULTS.font,
+  };
+}
+
 function configFailure(error: unknown): DesktopPetSettingsResult {
   if (error instanceof Error && error.message === "invalid-config")
     return { status: "invalid-config" };
@@ -168,7 +221,12 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
     const runtime = await readRuntime(runtimeFile);
     if (!runtime) return { status: "unavailable" };
     try {
-      return { status: "ready", pets: parsePets(await requestConfig(runtime)).settings };
+      const config = await requestConfig(runtime);
+      return {
+        status: "ready",
+        pets: parsePets(config).settings,
+        globals: parseGlobals(config),
+      };
     } catch (error) {
       return configFailure(error);
     }
@@ -214,9 +272,11 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
         try {
           const {
             id,
-            changes: { position, ...fields },
+            changes: { position, whisperPrompt, ...fields },
+            globals,
           } = parsed.data;
-          const { byEntry, ownerOf } = parsePets(await requestConfig(runtime));
+          const config = await requestConfig(runtime);
+          const { byEntry, ownerOf } = parsePets(config);
           const owner = ownerOf.get(id);
           if (!owner) return { status: "failed" };
           const pets = byEntry.get(owner.entry);
@@ -231,17 +291,26 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
             // 表单只读公开字段，保存时要保留桌宠配置中的其他字段。
             ...(position ? { position: { ...original.position, ...position } } : {}),
           };
+          // 实例级人设：null = 清除（回落条目级人设），字符串 = 覆盖。
+          if (whisperPrompt === null) delete updatedPet.whisperPrompt;
+          else if (typeof whisperPrompt === "string") updatedPet.whisperPrompt = whisperPrompt;
+          // 角色显示排他：显式把某只设为可见时其余宠物隐藏，避免两只同时出现。
+          const showRequested = typeof fields.display === "string" && fields.display !== "none";
           if (owner.entry === "main") {
             pets[owner.index] = updatedPet;
-            // 角色显示排他：显式把某只设为可见时其余主配置宠物隐藏，避免两只同时出现。
-            if (typeof fields.display === "string" && fields.display !== "none") {
+            if (showRequested) {
               for (let i = 0; i < pets.length; i++) {
                 const other = pets[i];
                 if (i !== owner.index && other) pets[i] = { ...other, display: "none" };
               }
             }
-            const saved = await requestConfig(runtime, JSON.stringify({ pets }));
-            return { status: "ready", pets: parsePets(saved).settings };
+            // 全局字段与宠物级更改合并成一次写入（host 对 physics / font 整段校验）。
+            const saved = await requestConfig(runtime, JSON.stringify({ pets, ...globals }));
+            return {
+              status: "ready",
+              pets: parsePets(saved).settings,
+              globals: parseGlobals(saved),
+            };
           }
           // 外部角色配置（pet/<entry>-config.json）：写回原文件后通过 pet-display 触发桌面端热重载。
           const extraPath = join(dirname(runtimeFile), "pet", `${owner.entry}-config.json`);
@@ -256,6 +325,9 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
             balanceEnabled: false,
             ...(position ? { position: { ...extraOriginal.position, ...position } } : {}),
           };
+          if (whisperPrompt === null) delete extraRaw.pets[extraIndex].whisperPrompt;
+          else if (typeof whisperPrompt === "string")
+            extraRaw.pets[extraIndex].whisperPrompt = whisperPrompt;
           await writeFile(extraPath, `${JSON.stringify(extraRaw, null, 2)}\n`, "utf8");
           const nextDisplay = updatedPet.display;
           if (typeof nextDisplay === "string") {
@@ -265,22 +337,47 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
               "POST",
               JSON.stringify({ id, display: nextDisplay }),
             );
-            // 外部角色显式设为可见时隐藏主配置宠物，保证同一时间只显示选中的一只。
-            if (typeof fields.display === "string" && fields.display !== "none") {
-              const mainPets = byEntry.get("main");
-              if (mainPets?.length) {
-                const hidden = mainPets.map((p) => ({ ...p, display: "none" }));
-                await requestConfig(runtime, JSON.stringify({ pets: hidden }));
-              }
-            }
           }
-          return { status: "ready", pets: parsePets(await requestConfig(runtime)).settings };
+          // 主层：全局字段 + 外部角色显式可见时隐藏主配置宠物（同一时间只显示选中的一只）。
+          const mainPets = byEntry.get("main");
+          const nextMain =
+            showRequested && mainPets?.length
+              ? mainPets.map((pet) => ({ ...pet, display: "none" }))
+              : mainPets;
+          if (nextMain?.length && (globals || showRequested)) {
+            await requestConfig(runtime, JSON.stringify({ pets: nextMain, ...globals }));
+          }
+          const latest = await requestConfig(runtime);
+          return {
+            status: "ready",
+            pets: parsePets(latest).settings,
+            globals: parseGlobals(latest),
+          };
         } catch (error) {
           return configFailure(error);
         }
       });
       pendingWrite = result;
       return result;
+    },
+    async readScope(): Promise<DesktopPetScopeResult> {
+      // 内置 overlay 未起（无窗口）时该开关无意义：报 unavailable，设置页置灰并说明原因。
+      if (!overlayScope || !overlayScope.isRunning()) return { status: "unavailable" };
+      try {
+        return { status: "ready", scope: overlayScope.readScope() };
+      } catch {
+        return { status: "failed" };
+      }
+    },
+    async updateScope(input: DesktopPetScope): Promise<DesktopPetScopeResult> {
+      if (!overlayScope || !overlayScope.isRunning()) return { status: "unavailable" };
+      const parsed = desktopPetScopeSchema.safeParse(input);
+      if (!parsed.success) return { status: "failed" };
+      try {
+        return { status: "ready", scope: overlayScope.updateScope(parsed.data) };
+      } catch {
+        return { status: "failed" };
+      }
     },
     async openMaidGuide() {
       // 懒加载 electron：本模块在 node 回归测试中被导入，顶层 value-import 会破坏测试。
@@ -326,5 +423,11 @@ export function registerDesktopPetSettingsIpc(
   );
   ipc.handle(DesktopPetSettingsChannels.OpenConfigDir, (event) =>
     isAppFrame(event) ? settings.openConfigDir() : { success: false },
+  );
+  ipc.handle(DesktopPetSettingsChannels.ScopeRead, (event) =>
+    isAppFrame(event) ? settings.readScope() : { status: "failed" },
+  );
+  ipc.handle(DesktopPetSettingsChannels.ScopeUpdate, (event, input) =>
+    isAppFrame(event) ? settings.updateScope(input) : { status: "failed" },
   );
 }

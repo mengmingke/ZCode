@@ -27,9 +27,11 @@ import {
   advisorRuntimeState,
   buildAdvisorProjection,
   parseAdvisorVerdict,
+  readAdvisorSettings,
   registerAdvisorHooks,
   runAdvisorConsult,
   runAdvisorStepConsult,
+  syncAdvisorTurnScope,
   type AdvisorConsultRequest,
 } from "../src/custom/advisor/index.js";
 import { createTestModelFactory } from "./test-runtime-model.js";
@@ -218,7 +220,9 @@ function lastSkipLog(fixture: ReturnType<typeof createAdvisorFixture>) {
   return undefined;
 }
 
-async function enableAdvisorStorage(settings: AdvisorSettings = advisorSettings()): Promise<void> {
+async function enableAdvisorStorage(
+  settings: Partial<AdvisorSettings> = advisorSettings(),
+): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "zcode-advisor-"));
   createdDirs.push(dir);
   await mkdir(join(dir, "cli"), { recursive: true });
@@ -318,20 +322,6 @@ describe("advisor gates", () => {
     );
 
     expect(outcome.skipReason).toBe("turn-budget");
-  });
-
-  it("skips when the session budget is exhausted", async () => {
-    const fixture = createAdvisorFixture();
-    const state = advisorRuntimeState(fixture.runtime);
-    state.sessionConsultCount = 12;
-
-    const outcome = await runAdvisorConsult(
-      fixture.runtime,
-      advisorSettings({ perSessionBudget: 12 }),
-      baseRequest(),
-    );
-
-    expect(outcome.skipReason).toBe("session-budget");
   });
 
   it("skips when the projection did not change", async () => {
@@ -511,6 +501,178 @@ describe("advisor consultation", () => {
     expect(fixture.generateTextCalls).toBe(2);
   });
 
+  it.each([
+    ["fast", "tool", "turnConsultCount"],
+    ["deep", "stop", "turnDeepConsultCount"],
+    ["deep", "plan", "turnCommitmentCount"],
+  ] as const)(
+    "repairs a prose-only %s %s reply within the same consultation",
+    async (tier, trigger, turn) => {
+      const generateText = vi
+        .fn<(request: ModelRequest) => Promise<ModelResult>>()
+        .mockResolvedValueOnce({
+          text: "The recent work is on track, but the verification evidence is incomplete.",
+          finishReason: "stop",
+          usage: { ...emptyUsage(), inputTokens: 80, outputTokens: 35, totalTokens: 115 },
+        })
+        .mockResolvedValueOnce({
+          text:
+            tier === "fast"
+              ? '{"verdict":"reject","reason":"Complete the verification first"}'
+              : '{"verdict":"reject","gap":"No verification","change":"Run the checks","next":"Review results"}',
+          finishReason: "stop",
+          usage: { ...emptyUsage(), inputTokens: 82, outputTokens: 20, totalTokens: 102 },
+        });
+      const fixture = createAdvisorFixture({ generateText });
+
+      const outcome = await runAdvisorConsult(
+        fixture.runtime,
+        advisorSettings(),
+        baseRequest({ tier, trigger, signature: "sig-format" }),
+      );
+
+      expect(outcome).toMatchObject({
+        state: "rejected",
+        verdict: "reject",
+        adviceText:
+          tier === "fast"
+            ? "Complete the verification first"
+            : "Missing: No verification\nChange: Run the checks\nThen continue: Review results",
+        usage: { input: 162, output: 55 },
+      });
+      expect(generateText).toHaveBeenCalledTimes(2);
+      const [first, second] = generateText.mock.calls.map(([request]) => request);
+      expect(first.abortSignal).toBeDefined();
+      expect(second.abortSignal).toBe(first.abortSignal);
+      expect(first.messages.at(-1)?.content).toContain('Use "verdict" as the first key');
+      expect(second.messages.slice(0, -1)).toEqual(first.messages.slice(0, -1));
+      expect(second.messages.at(-1)?.content).toContain(
+        "The previous reply did not contain a usable verdict.",
+      );
+      expect(second.messages.at(-1)?.content).not.toContain(
+        "the verification evidence is incomplete",
+      );
+      const terminal = lastPayload(fixture.events);
+      expect(terminal).toMatchObject({ state: "rejected", usage: outcome.usage });
+      expect(advisorEvents(fixture.events).map((event) => event.payload)).toMatchObject([
+        { consultId: terminal?.consultId, state: "consulting" },
+        { consultId: terminal?.consultId, state: "rejected" },
+      ]);
+      expect(fixture.usageFacts).toMatchObject([
+        {
+          logicalRequestId: terminal?.consultId,
+          attemptIndex: 0,
+          status: "completed",
+          outputTokens: 35,
+        },
+        {
+          logicalRequestId: terminal?.consultId,
+          attemptIndex: 1,
+          status: "completed",
+          outputTokens: 20,
+        },
+      ]);
+      expect(new Set(fixture.usageFacts.map((fact) => fact.id)).size).toBe(2);
+      expect(advisorRuntimeState(fixture.runtime)).toMatchObject({
+        [turn]: 2,
+        inFlight: false,
+      });
+    },
+  );
+
+  it("does not spend a format repair beyond the turn budget", async () => {
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: "No explicit decision",
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings({ perTurnBudget: 1 }),
+      baseRequest(),
+    );
+
+    expect(outcome).toMatchObject({ state: "unavailable", skipReason: "unparseable-response" });
+    expect(outcome.verdict).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(advisorRuntimeState(fixture.runtime).turnConsultCount).toBe(1);
+  });
+
+  it("does not attempt a format repair after the original consultation is cancelled", async () => {
+    const controller = new AbortController();
+    const fixture = createAdvisorFixture({
+      generateText: async () => {
+        controller.abort();
+        return { text: "No explicit decision", finishReason: "stop", usage: emptyUsage() };
+      },
+    });
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ abortSignal: controller.signal }),
+    );
+
+    expect(outcome).toMatchObject({ state: "unavailable", skipReason: "aborted" });
+    expect(outcome.verdict).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(advisorRuntimeState(fixture.runtime).turnConsultCount).toBe(1);
+  });
+
+  it("does not start a format repair in the next turn for a late reply", async () => {
+    const generateText = vi.fn<(request: ModelRequest) => Promise<ModelResult>>();
+    const fixture = createAdvisorFixture({ generateText });
+    const state = advisorRuntimeState(fixture.runtime);
+    syncAdvisorTurnScope(state, "turn-1");
+    generateText.mockImplementationOnce(async () => {
+      syncAdvisorTurnScope(state, "turn-2");
+      return { text: "No explicit decision", finishReason: "stop", usage: emptyUsage() };
+    });
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome).toMatchObject({ state: "unavailable", skipReason: "aborted" });
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(state.turnConsultCount).toBe(0);
+    expect(state.inFlight).toBe(false);
+  });
+
+  it("preserves completed usage if the format repair times out", async () => {
+    const generateText = vi
+      .fn<(request: ModelRequest) => Promise<ModelResult>>()
+      .mockResolvedValueOnce({
+        text: "This needs more evidence.",
+        finishReason: "stop",
+        usage: { ...emptyUsage(), outputTokens: 15, totalTokens: 15 },
+      })
+      .mockRejectedValueOnce(new DOMException("advisor deadline", "TimeoutError"));
+    const fixture = createAdvisorFixture({ generateText });
+
+    const outcome = await runAdvisorConsult(fixture.runtime, advisorSettings(), baseRequest());
+
+    expect(outcome).toMatchObject({
+      state: "unavailable",
+      skipReason: "timeout",
+      usage: { output: 15 },
+    });
+    expect(outcome.verdict).toBeUndefined();
+    expect(lastPayload(fixture.events)).toMatchObject({
+      state: "unavailable",
+      usage: { output: 15 },
+    });
+    expect(fixture.usageFacts).toMatchObject([
+      { attemptIndex: 0, status: "completed", outputTokens: 15 },
+      { attemptIndex: 1, status: "error" },
+    ]);
+    expect(advisorRuntimeState(fixture.runtime)).toMatchObject({
+      turnConsultCount: 2,
+      inFlight: false,
+    });
+  });
+
   it("does not register the dedupe signature for an unparseable verdict", async () => {
     const fixture = createAdvisorFixture({
       generateText: async () => ({
@@ -527,8 +689,11 @@ describe("advisor consultation", () => {
       baseRequest({ signature: "sig-unparseable" }),
     );
 
-    expect(outcome.skipReason).toBe("unparseable-response");
+    expect(outcome).toMatchObject({ state: "unavailable", skipReason: "unparseable-response" });
+    expect(outcome.verdict).toBeUndefined();
+    expect(fixture.generateTextCalls).toBe(2);
     expect(state.judgedSignatures.has("sig-unparseable")).toBe(false);
+    expect(state.turnConsultCount).toBe(2);
   });
 
   it("registers the dedupe signature once a verdict is parsed", async () => {
@@ -544,7 +709,7 @@ describe("advisor consultation", () => {
     expect(state.judgedSignatures.has("sig-ok")).toBe(true);
   });
 
-  it("rolls back the turn budget on a failed request so the stop tier still consults", async () => {
+  it("counts a failed request against its own turn budget but not the Stop budget", async () => {
     let calls = 0;
     const fixture = createAdvisorFixture({
       generateText: async () => {
@@ -562,9 +727,10 @@ describe("advisor consultation", () => {
 
     const failed = await runAdvisorConsult(fixture.runtime, settings, baseRequest());
     expect(failed.state).toBe("unavailable");
-    expect(state.turnConsultCount).toBe(0);
-    // 会话预算仍按实际请求计：兜住对不可用顾问模型的重试。
-    expect(state.sessionConsultCount).toBe(1);
+    expect(state.turnConsultCount).toBe(1);
+    const retry = await runAdvisorConsult(fixture.runtime, settings, baseRequest());
+    expect(retry.skipReason).toBe("turn-budget");
+    expect(fixture.generateTextCalls).toBe(1);
 
     const stop = await runAdvisorConsult(
       fixture.runtime,
@@ -572,9 +738,8 @@ describe("advisor consultation", () => {
       baseRequest({ modelStep: 9, tier: "deep", trigger: "stop" }),
     );
     expect(stop.state).toBe("approved");
-    // 深审计本档计数，不动快判计数（2026-12-05 预算分档）。
     expect(state.turnDeepConsultCount).toBe(1);
-    expect(state.turnConsultCount).toBe(0);
+    expect(state.turnConsultCount).toBe(1);
   });
 
   it("deep review still consults when the fast turn budget is exhausted", async () => {
@@ -631,7 +796,7 @@ describe("advisor consultation", () => {
     expect(state.turnDeepConsultCount).toBe(1);
   });
 
-  it("rolls back the turn budget on an unparseable verdict", async () => {
+  it("counts the truncated response without starting a format repair", async () => {
     const fixture = createAdvisorFixture({
       generateText: async () => ({
         text: "no json here",
@@ -648,11 +813,11 @@ describe("advisor consultation", () => {
     );
 
     expect(outcome.skipReason).toBe("unparseable-response");
-    expect(state.turnConsultCount).toBe(0);
-    expect(state.sessionConsultCount).toBe(1);
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(state.turnConsultCount).toBe(1);
   });
 
-  it("does not roll back another consult's budget when the failure precedes the lease", async () => {
+  it("does not change the turn budget when the failure precedes the request", async () => {
     const fixture = createAdvisorFixture({ borrowEntriesError: new Error("history unavailable") });
     const state = advisorRuntimeState(fixture.runtime);
     state.turnConsultCount = 2;
@@ -661,7 +826,6 @@ describe("advisor consultation", () => {
 
     expect(outcome.state).toBe("unavailable");
     expect(state.turnConsultCount).toBe(2);
-    expect(state.sessionConsultCount).toBe(0);
   });
 
   it("fails open when the consulting event cannot be persisted", async () => {
@@ -750,6 +914,30 @@ describe("advisor verdict parsing", () => {
 });
 
 describe("advisor hook mapping", () => {
+  it("reviews a plan submission with legacy settings missing commitmentTier", async () => {
+    const legacy: Partial<AdvisorSettings> = advisorSettings();
+    delete legacy.commitmentTier;
+    await enableAdvisorStorage(legacy);
+    const fixture = createAdvisorFixture();
+    const runner = createInMemoryHookRunner();
+    registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
+
+    await runner.run(
+      preToolUseInput({
+        riskLevel: "low",
+        toolName: "ExitPlanMode",
+        toolInput: { plan: "1. implement A" },
+      }),
+    );
+
+    expect(fixture.generateTextCalls).toBe(1);
+    expect(lastPayload(fixture.events)).toMatchObject({
+      trigger: "plan",
+      tier: "deep",
+      state: "approved",
+    });
+  });
+
   it("denies a high-risk tool when the advisor rejects it", async () => {
     await enableAdvisorStorage();
     const fixture = createAdvisorFixture({
@@ -1173,9 +1361,7 @@ describe("advisor hook mapping", () => {
   });
 
   it("keeps commitment budgets separate from the deep-review budget", async () => {
-    await enableAdvisorStorage(
-      advisorSettings({ commitmentTier: { perTurnBudget: 1, perSessionBudget: 8 } }),
-    );
+    await enableAdvisorStorage(advisorSettings({ commitmentTier: { perTurnBudget: 1 } }));
     const fixture = createAdvisorFixture();
     const runner = createInMemoryHookRunner();
     registerAdvisorHooks(fixture.runtime, "session-advisor", runner, () => runner);
@@ -1342,6 +1528,46 @@ describe("advisor step consult", () => {
     } as unknown as RegularTurnLoopState;
     return { state, turnRequestState };
   }
+
+  it.each([
+    ["fast", "tool"],
+    ["deep", "stop"],
+    ["deep", "plan"],
+  ] as const)("renews the %s %s quota across a long session", async (tier, trigger) => {
+    const defaults = advisorSettings({ perTurnBudget: 1 });
+    const legacy = {
+      ...defaults,
+      perSessionBudget: 1,
+      deepTier: { ...defaults.deepTier, perTurnBudget: 1, perSessionBudget: 1 },
+      commitmentTier: { perTurnBudget: 1, perSessionBudget: 1 },
+    };
+    await enableAdvisorStorage(legacy);
+    const settings = await readAdvisorSettings();
+    if (!settings) throw new Error("The legacy Advisor config did not load");
+    const fixture = createAdvisorFixture();
+
+    for (let i = 0; i < 15; i += 1) {
+      const turnId = `turn-${i}` as RegularTurnLoopState["turnId"];
+      const { state } = stepState({ turnId, modelStepCount: 0 });
+      await runAdvisorStepConsult(fixture.runtime, state, "turn_input");
+      fixture.entries.push(createRuntimeAssistantEntry(`new work in turn ${i}`));
+      const outcome = await runAdvisorConsult(
+        fixture.runtime,
+        settings,
+        baseRequest({ tier, trigger }),
+      );
+      expect(outcome.state).toBe("approved");
+
+      await runAdvisorStepConsult(fixture.runtime, state, false);
+      const extra = await runAdvisorConsult(
+        fixture.runtime,
+        settings,
+        baseRequest({ tier, trigger }),
+      );
+      expect(extra.skipReason).toBe("turn-budget");
+    }
+    expect(fixture.generateTextCalls).toBe(15);
+  });
 
   it("appends the advice to the request without writing history", async () => {
     await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));

@@ -5,12 +5,13 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { app, BrowserWindow, ipcMain, protocol, screen, shell } from "electron";
-import type { PetOverlayController, PetOverlayLogger } from "./contract.js";
+import { desktopPetScopeSchema, type DesktopPetScope } from "@zcode/shared";
+import type { PetOverlayController, PetOverlayLogger, PetOverlayOptions } from "./contract.js";
 import { PetOverlayChannels } from "./contract.js";
 import { buildFoxMainConfig } from "./fox-config.js";
 import { registerPetHookPlugin } from "./hook-registration.js";
 
-export type { PetOverlayController, PetOverlayLogger } from "./contract.js";
+export type { PetOverlayController, PetOverlayLogger, PetOverlayOptions } from "./contract.js";
 
 const BRIDGE_SCHEME = "dsh-pet-bridge";
 const HOST_ROUTE_PREFIX = "/dsh-pet-7340";
@@ -18,6 +19,25 @@ const READY_TIMEOUT_MS = 20_000;
 const READY_POLL_MS = 400;
 const POINTER_POLL_MS = 60;
 const DEFAULT_SIZE = 300;
+/** 显示范围持久化文件（ZCode 侧状态，不写 dsh-pet 配置——host 不认识该字段）。 */
+const SCOPE_FILE = "zcode-pet-overlay.json";
+
+function readScopeFile(home: string): DesktopPetScope {
+  try {
+    const parsed = desktopPetScopeSchema.safeParse(
+      JSON.parse(readFileSync(join(home, SCOPE_FILE), "utf8")),
+    );
+    if (parsed.success) return parsed.data;
+  } catch {
+    /* 首次运行 / 文件损坏：按默认桌面模式 */
+  }
+  return { appOnly: false };
+}
+
+function writeScopeFile(home: string, scope: DesktopPetScope): void {
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, SCOPE_FILE), `${JSON.stringify(scope, null, 2)}\n`, "utf8");
+}
 
 interface Runtime {
   port: number;
@@ -100,7 +120,11 @@ function deployFox(runtimeDir: string, home: string, logger: PetOverlayLogger): 
   } catch {
     // 首次部署或旧配置损坏：不保留，按模板全新部署。
   }
-  writeFileSync(join(petRoot, "main-config.jsonc"), JSON.stringify(buildFoxMainConfig(template, previousPet), null, 2), "utf8");
+  writeFileSync(
+    join(petRoot, "main-config.jsonc"),
+    JSON.stringify(buildFoxMainConfig(template, previousPet), null, 2),
+    "utf8",
+  );
   writeFileSync(marker, deployRevision, "utf8");
   logger.info("[pet-overlay] 已部署内置 GLM 小狐娘素材与完整动画配置", webmTarget);
 }
@@ -147,7 +171,10 @@ function hostRequest(
   });
 }
 
-export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController {
+export function createPetOverlay(
+  logger: PetOverlayLogger,
+  options: PetOverlayOptions = {},
+): PetOverlayController {
   const runtimeDir = petRuntimeDir();
   const rendererDir = join(runtimeDir, "runtime", "electron-helper");
   const home = petHome();
@@ -160,7 +187,10 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
       ignoring: boolean,
       busy: boolean,
       offBodyMs?: number,
-      input?: { dragging: boolean; rects: Array<{ x: number; y: number; width: number; height: number }> },
+      input?: {
+        dragging: boolean;
+        rects: Array<{ x: number; y: number; width: number; height: number }>;
+      },
       margins?: { l: number; t: number },
     ) => boolean;
     pointerZone: (
@@ -183,21 +213,60 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
   let pointerTimer: NodeJS.Timeout | undefined;
   let displayDebounce: NodeJS.Timeout | undefined;
   let stopping = false;
+  // 显示范围（ZCode 侧状态，持久化在 pet-home）：false = 桌面全局置顶；true = 仅在 ZCode 窗口内。
+  let appOnly = readScopeFile(home).appOnly;
+  let appWindow: BrowserWindow | undefined;
+  let appSyncTimer: NodeJS.Timeout | undefined;
+  let screenListenersBound = false;
+  /** 渲染端最近一次上报的窗口位置：应用内模式下主窗口移动时据此按原点差平移。 */
+  let lastRequested: BoundsPayload | undefined;
+  let lastAppOrigin: { x: number; y: number } | undefined;
 
   // 穿透状态镜像（renderer 通道与兜底轮询共用，避免失步）
   let windowIgnore = true;
   let inputBusy = false;
-  let inputRegions: { dragging: boolean; rects: Array<{ x: number; y: number; width: number; height: number }> } = { dragging: false, rects: [] };
+  let inputRegions: {
+    dragging: boolean;
+    rects: Array<{ x: number; y: number; width: number; height: number }>;
+  } = { dragging: false, rects: [] };
   let winMargins: { l: number; t: number } | undefined;
   let offBodyMs = 0;
   let lastBoundsKey = "";
 
-  const geometry = (): DeskGeometry =>
-    buildDeskGeometry(
+  /** 应用内模式的「屏幕」= ZCode 主窗口内容区；不可用时返回 undefined（回落显示器几何）。 */
+  const appContentRect = (): Rect | undefined => {
+    if (!appOnly) return undefined;
+    const target = options.resolveAppWindow?.();
+    if (!target || target.isDestroyed()) return undefined;
+    const bounds = target.getContentBounds();
+    if (bounds.width <= 0 || bounds.height <= 0) return undefined;
+    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  };
+
+  const appWindowVisible = (): boolean => {
+    const target = appWindow;
+    return !!target && !target.isDestroyed() && target.isVisible() && !target.isMinimized();
+  };
+
+  const geometry = (): DeskGeometry => {
+    const appRect = appContentRect();
+    if (appRect) {
+      // 应用内模式：把主窗口内容区当成唯一一块屏——漫游 / 抛掷 / 角落定位都按它算，宠物出不了窗口。
+      return {
+        hull: appRect,
+        areas: [appRect],
+        workAreas: [appRect],
+        panels: [appRect],
+        primaryIndex: 0,
+        topInsetRatio: 0,
+      };
+    }
+    return buildDeskGeometry(
       screen.getAllDisplays() as unknown as Array<{ id: number; workArea: Rect; bounds: Rect }>,
       screen.getPrimaryDisplay().id,
       process.platform,
     );
+  };
 
   const setIgnore = (ignore: boolean): void => {
     windowIgnore = ignore;
@@ -208,6 +277,9 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
     ipcMain.on("pet:set-bounds", (event, p: BoundsPayload) => {
       if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
       winMargins = { l: p.marginL, t: p.marginT };
+      lastRequested = p;
+      const appRect = appContentRect();
+      lastAppOrigin = appRect ? { x: appRect.x, y: appRect.y } : undefined;
       const key = `${p.x},${p.y},${p.width},${p.height}`;
       if (key === lastBoundsKey) return;
       lastBoundsKey = key;
@@ -234,12 +306,30 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
 
   const startPointerFallback = (): void => {
     pointerTimer = setInterval(() => {
+      if (appOnly) {
+        // 应用窗口出现 / 更换 / 关闭：重建 overlay 窗以套用附属窗关系与窗口内几何。
+        const target = options.resolveAppWindow?.();
+        const currentId = appWindow && !appWindow.isDestroyed() ? appWindow.id : undefined;
+        const nextId = target && !target.isDestroyed() ? target.id : undefined;
+        if (nextId !== currentId) {
+          rebuildWindow();
+          return;
+        }
+      }
       if (!win || win.isDestroyed()) return;
       const bounds = win.getBounds();
       const point = screen.getCursorScreenPoint();
       const zone = pointerZone(bounds, point, winMargins);
       offBodyMs = zone === "margin" && !inputBusy ? offBodyMs + POINTER_POLL_MS : 0;
-      const next = decideWindowIgnore(bounds, point, windowIgnore, inputBusy, offBodyMs, inputRegions, winMargins);
+      const next = decideWindowIgnore(
+        bounds,
+        point,
+        windowIgnore,
+        inputBusy,
+        offBodyMs,
+        inputRegions,
+        winMargins,
+      );
       if (next !== windowIgnore) setIgnore(next);
     }, POINTER_POLL_MS);
     pointerTimer.unref?.();
@@ -253,9 +343,113 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
     displayDebounce.unref?.();
   };
 
+  const bindAppWindowEvents = (target: BrowserWindow, handler: () => void): void => {
+    target.on("move", handler);
+    target.on("resize", handler);
+    target.on("maximize", handler);
+    target.on("unmaximize", handler);
+    target.on("minimize", handler);
+    target.on("restore", handler);
+    target.on("show", handler);
+    target.on("hide", handler);
+    target.on("enter-full-screen", handler);
+    target.on("leave-full-screen", handler);
+    target.on("closed", handler);
+  };
+
+  const unbindAppWindowEvents = (target: BrowserWindow, handler: () => void): void => {
+    target.removeListener("move", handler);
+    target.removeListener("resize", handler);
+    target.removeListener("maximize", handler);
+    target.removeListener("unmaximize", handler);
+    target.removeListener("minimize", handler);
+    target.removeListener("restore", handler);
+    target.removeListener("show", handler);
+    target.removeListener("hide", handler);
+    target.removeListener("enter-full-screen", handler);
+    target.removeListener("leave-full-screen", handler);
+    target.removeListener("closed", handler);
+  };
+
+  /** 主窗口移动 / 缩放 / 显隐后同步 overlay：先按原点差平移，再推新几何让渲染端重新夹取。 */
+  const syncWithAppWindow = (): void => {
+    if (!win || win.isDestroyed()) return;
+    if (!appWindowVisible()) {
+      if (win.isVisible()) win.hide();
+      return;
+    }
+    if (!win.isVisible()) win.showInactive();
+    const rect = appContentRect();
+    if (rect && lastRequested && lastAppOrigin) {
+      const dx = rect.x - lastAppOrigin.x;
+      const dy = rect.y - lastAppOrigin.y;
+      if (dx !== 0 || dy !== 0) {
+        // 不等渲染端 relayout：先按内容区原点差平移，窗口移动时宠物不落后于 ZCode 窗口。
+        lastBoundsKey = "";
+        win.setContentBounds(
+          {
+            x: lastRequested.x + dx,
+            y: lastRequested.y + dy,
+            width: lastRequested.width,
+            height: lastRequested.height,
+          },
+          false,
+        );
+      }
+    }
+    win.webContents.send("pet:displays", geometry());
+  };
+
+  const scheduleAppSync = (): void => {
+    clearTimeout(appSyncTimer);
+    appSyncTimer = setTimeout(syncWithAppWindow, 16);
+    appSyncTimer.unref?.();
+  };
+
+  const attachAppWindow = (): void => {
+    if (appWindow && !appWindow.isDestroyed()) unbindAppWindowEvents(appWindow, scheduleAppSync);
+    appWindow = appOnly ? options.resolveAppWindow?.() : undefined;
+    if (appWindow && !appWindow.isDestroyed()) bindAppWindowEvents(appWindow, scheduleAppSync);
+  };
+
+  const destroyWindow = (): void => {
+    if (win && !win.isDestroyed()) win.destroy();
+    win = undefined;
+    lastRequested = undefined;
+    lastAppOrigin = undefined;
+    lastBoundsKey = "";
+    winMargins = undefined;
+    inputBusy = false;
+    inputRegions = { dragging: false, rects: [] };
+    windowIgnore = true;
+    offBodyMs = 0;
+  };
+
+  /** 重建 overlay 窗（显示范围切换 / 应用窗口更换时）：host 不动，只换窗口与几何。 */
+  const rebuildWindow = (): void => {
+    destroyWindow();
+    if (!runtime || stopping) return;
+    createWindow();
+  };
+
+  const showIfAllowed = (): void => {
+    if (!win || win.isDestroyed() || win.isVisible()) return;
+    // 应用内模式：主窗口不可见 / 最小化时 overlay 不显示。
+    if (appOnly && !appWindowVisible()) return;
+    win.showInactive();
+  };
+
   const createWindow = (): void => {
+    const appTarget = appOnly ? options.resolveAppWindow?.() : undefined;
+    const inApp = !!appTarget && !appTarget.isDestroyed();
+    if (appOnly && !inApp) {
+      // 应用内模式但当前没有可用的 ZCode 窗口：不建窗，等窗口出现后由轮询重建。
+      logger.info("[pet-overlay] 应用内模式暂无可用应用窗口，等待其出现");
+      return;
+    }
     const geo = geometry();
-    const primary = geo.areas[geo.primaryIndex] ?? geo.areas[0] ?? { x: 0, y: 0, width: 1280, height: 720 };
+    const primary = geo.areas[geo.primaryIndex] ??
+      geo.areas[0] ?? { x: 0, y: 0, width: 1280, height: 720 };
     const margin = Math.round(DEFAULT_SIZE * 0.5);
     const width = DEFAULT_SIZE + margin * 2;
     const height = Math.round((DEFAULT_SIZE * 9) / 16) + margin * 2;
@@ -269,7 +463,9 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
       enableLargerThanScreen: true,
       transparent: true,
       frame: false,
-      alwaysOnTop: true,
+      // 应用内模式：作为 ZCode 主窗口的附属窗并取消全局置顶——其它软件与桌面不再被压住。
+      parent: inApp ? appTarget : undefined,
+      alwaysOnTop: !inApp,
       skipTaskbar: true,
       resizable: false,
       hasShadow: false,
@@ -282,8 +478,10 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
         spellcheck: false,
       },
     });
-    win.setAlwaysOnTop(true, process.platform === "darwin" ? "floating" : "screen-saver");
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    if (!inApp) {
+      win.setAlwaysOnTop(true, process.platform === "darwin" ? "floating" : "screen-saver");
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
     win.webContents.setBackgroundThrottling(false);
     win.webContents.on("context-menu", (e) => e.preventDefault());
     setIgnore(true);
@@ -304,20 +502,21 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
       topInsetRatio: String(geo.topInsetRatio),
     };
     void win.loadFile(join(rendererDir, "index.html"), { query });
-    win.once("ready-to-show", () => win?.showInactive());
+    win.once("ready-to-show", () => showIfAllowed());
     // paintWhenInitiallyHidden:false 可能永不触发 ready-to-show，兜底显示。
     win.webContents.once("did-finish-load", () => {
-      setTimeout(() => {
-        if (win && !win.isDestroyed() && !win.isVisible()) win.showInactive();
-      }, 400);
+      setTimeout(() => showIfAllowed(), 400);
     });
     win.on("closed", () => {
       win = undefined;
     });
-    startPointerFallback();
-    screen.on("display-metrics-changed", pushDisplays);
-    screen.on("display-added", pushDisplays);
-    screen.on("display-removed", pushDisplays);
+    attachAppWindow();
+    if (!screenListenersBound) {
+      screenListenersBound = true;
+      screen.on("display-metrics-changed", pushDisplays);
+      screen.on("display-added", pushDisplays);
+      screen.on("display-removed", pushDisplays);
+    }
   };
 
   const spawnHost = (): Promise<Runtime> =>
@@ -359,6 +558,19 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
 
   return {
     isRunning: () => !!win && !win.isDestroyed() && !!runtime,
+    readScope: () => ({ appOnly }),
+    updateScope(input: DesktopPetScope): DesktopPetScope {
+      const next = desktopPetScopeSchema.parse(input);
+      const changed = next.appOnly !== appOnly;
+      appOnly = next.appOnly;
+      writeScopeFile(home, next);
+      if (changed) {
+        // 窗口层级（附属窗 / 全局置顶）与几何都变，重建最省事：host 不动，只换窗口。
+        rebuildWindow();
+        logger.info("[pet-overlay] 显示范围已切换", { appOnly });
+      }
+      return next;
+    },
     async start() {
       if (stopping) return;
       if (!existsSync(join(runtimeDir, "lib", "standalone.js"))) {
@@ -393,6 +605,7 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
           }
         });
         registerIpc();
+        startPointerFallback();
         createWindow();
         logger.info("[pet-overlay] 内置桌宠已启动", { port: runtime.port });
       } catch (error) {
@@ -402,15 +615,21 @@ export function createPetOverlay(logger: PetOverlayLogger): PetOverlayController
     async stop() {
       stopping = true;
       clearInterval(pointerTimer);
+      pointerTimer = undefined;
       clearTimeout(displayDebounce);
-      screen.removeListener("display-metrics-changed", pushDisplays);
-      screen.removeListener("display-added", pushDisplays);
-      screen.removeListener("display-removed", pushDisplays);
+      clearTimeout(appSyncTimer);
+      if (appWindow && !appWindow.isDestroyed()) unbindAppWindowEvents(appWindow, scheduleAppSync);
+      appWindow = undefined;
+      if (screenListenersBound) {
+        screenListenersBound = false;
+        screen.removeListener("display-metrics-changed", pushDisplays);
+        screen.removeListener("display-added", pushDisplays);
+        screen.removeListener("display-removed", pushDisplays);
+      }
       if (runtime) {
         await hostRequest(runtime, "POST", `${HOST_ROUTE_PREFIX}/shutdown`).catch(() => {});
       }
-      if (win && !win.isDestroyed()) win.destroy();
-      win = undefined;
+      destroyWindow();
       if (child && child.exitCode === null) child.kill();
       child = undefined;
       runtime = undefined;

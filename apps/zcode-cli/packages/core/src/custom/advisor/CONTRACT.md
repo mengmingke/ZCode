@@ -7,7 +7,8 @@
 - **绝不拦住主任务**：超时、报错、模型不可用、超窗、配置损坏一律 fail-open（返回空输出放行、记 warn、发 `unavailable` 事件），绝不回退用主模型自审。
 - **默认关闭**：配置缺失或损坏降级为默认关闭；关闭时不注册任何钩子、不创建 hook runner、不发事件、不产生 advisor 用量行。
 - **顾问模型 ≠ 主模型**：相同则静默跳过（`skipReason: "same-model"`）。
-- **七道闸按顺序过**：谓词 → 签名去重 → 批内一次 → 增量阈值 → 冷却 → 预算 → 投影哈希。任一不过即跳过并发 `skipped` 事件（带 `skipReason`）。
+- **七道闸按顺序过**：谓词 → 签名去重 → 批内一次 → 增量阈值 → 冷却 → 每轮预算 → 投影哈希。任一不过即跳过，只记原因不发事件。
+- **次数由 Advisor runtime 按 `turnId` 和三桶维护**，没有会话上限。请求一旦开始尝试即计次，含失败及同一次咨询内至多一次的格式纠正；换轮清零，同轮续跑不清零。
 - **只有工具级高危场景的 reject 才硬拦**（`permissionDecision: "deny"`）；其余场景一律只附建议（`additionalContext`），由主模型自行权衡。
 - **Stop 驳回必须 `decision: "block"` 且 reason 非空**；`input.stopHookActive === true` 时跳过，避免续跑循环。
 - **禁用 `rebuildContextPrefix`**：它会写回 contextBuilder / latestContextBuildResult / messageHistory，污染主会话前缀、打断主模型缓存。

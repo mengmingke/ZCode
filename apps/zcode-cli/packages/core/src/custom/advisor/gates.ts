@@ -1,8 +1,6 @@
 import type { AdvisorConsultTier, AdvisorConsultTrigger } from "@zcode/contracts";
 import {
-  ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT,
   ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT,
-  ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
   ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
   type AdvisorSettings,
 } from "@zcode/shared";
@@ -11,12 +9,11 @@ import type { AdvisorProjection } from "./projection.js";
 import type { AdvisorRuntimeState } from "./state.js";
 
 /** 承诺型把关触发（独立预算桶）：方案批准 / 子代理派发 / 完成声明。 */
-const ADVISOR_COMMITMENT_TRIGGERS: ReadonlySet<string> = new Set(["plan", "subagent", "todo"]);
-
-/** 承诺型触发走独立预算桶（gates 预算闸与 consult 计数/回滚共用同一口径）。 */
-export function isAdvisorCommitmentTrigger(trigger: AdvisorConsultTrigger): boolean {
-  return ADVISOR_COMMITMENT_TRIGGERS.has(trigger);
-}
+const ADVISOR_COMMITMENT_TRIGGERS: ReadonlySet<AdvisorConsultTrigger> = new Set([
+  "plan",
+  "subagent",
+  "todo",
+]);
 
 /** 七道闸的输入。 */
 export interface AdvisorGateInput {
@@ -31,13 +28,34 @@ export interface AdvisorGateInput {
   /** 去重签名。 */
   signature?: string;
   state: AdvisorRuntimeState;
-  /** 咨询档位：预算闸按档分流，深审不与快判共享每轮/会话预算。 */
+  /** 咨询档位：深审不与快判共享每轮预算。 */
   tier: AdvisorConsultTier;
   /** 触发层：承诺型触发走独立预算桶，与深审/快判互不挤占。 */
   trigger: AdvisorConsultTrigger;
 }
 
 export type AdvisorGateResult = { ok: true } | { ok: false; reason: AdvisorSkipReason };
+
+/** 首问和格式纠正共享同一个当轮预算桶。 */
+export function resolveAdvisorBudget({
+  settings,
+  tier,
+  trigger,
+}: Pick<AdvisorGateInput, "settings" | "tier" | "trigger">) {
+  if (ADVISOR_COMMITMENT_TRIGGERS.has(trigger)) {
+    return {
+      turnCount: "turnCommitmentCount",
+      turnLimit: settings.commitmentTier.perTurnBudget ?? ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT,
+    } as const;
+  }
+  if (tier === "deep") {
+    return {
+      turnCount: "turnDeepConsultCount",
+      turnLimit: settings.deepTier.perTurnBudget ?? ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
+    } as const;
+  }
+  return { turnCount: "turnConsultCount", turnLimit: settings.perTurnBudget } as const;
+}
 
 /**
  * 七道闸，按顺序过；任一不过即静默跳过并记数（docs/custom/advisor.md §3.2）。
@@ -75,38 +93,10 @@ export function evaluateAdvisorGates(input: AdvisorGateInput): AdvisorGateResult
     }
   }
 
-  // 预算分桶（2026-12-05）：快判/深审/承诺型三桶互不挤占——派发每轮可多次且签名各异，
-  // 与回复前共享深审桶会饿死回复前把关（独立承诺预算为用户裁决）。
-  const isCommitment = ADVISOR_COMMITMENT_TRIGGERS.has(input.trigger);
-  if (isCommitment) {
-    const commitmentTurnBudget =
-      input.settings.commitmentTier.perTurnBudget ?? ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT;
-    const commitmentSessionBudget =
-      input.settings.commitmentTier.perSessionBudget ?? ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT;
-    if (input.state.turnCommitmentCount >= commitmentTurnBudget) {
-      return { ok: false, reason: "turn-budget" };
-    }
-    if (input.state.sessionCommitmentCount >= commitmentSessionBudget) {
-      return { ok: false, reason: "session-budget" };
-    }
-  } else if (input.tier === "deep") {
-    const deepTurnBudget =
-      input.settings.deepTier.perTurnBudget ?? ADVISOR_DEEP_TURN_BUDGET_DEFAULT;
-    const deepSessionBudget =
-      input.settings.deepTier.perSessionBudget ?? ADVISOR_DEEP_SESSION_BUDGET_DEFAULT;
-    if (input.state.turnDeepConsultCount >= deepTurnBudget) {
-      return { ok: false, reason: "turn-budget" };
-    }
-    if (input.state.sessionDeepConsultCount >= deepSessionBudget) {
-      return { ok: false, reason: "session-budget" };
-    }
-  } else {
-    if (input.state.turnConsultCount >= input.settings.perTurnBudget) {
-      return { ok: false, reason: "turn-budget" };
-    }
-    if (input.state.sessionConsultCount >= input.settings.perSessionBudget) {
-      return { ok: false, reason: "session-budget" };
-    }
+  // 快判/深审/承诺型三桶互不挤占，派发不能消耗回复前的深审预算。
+  const budget = resolveAdvisorBudget(input);
+  if (input.state[budget.turnCount] >= budget.turnLimit) {
+    return { ok: false, reason: "turn-budget" };
   }
 
   if (input.state.lastProjectionHash === input.projection.hash) {

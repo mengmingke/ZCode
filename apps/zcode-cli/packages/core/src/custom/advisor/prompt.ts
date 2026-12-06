@@ -17,16 +17,25 @@ Rules:
 - Write in the language the conversation is written in.`;
 
 /** 尾部 prompt：每次咨询都不同，含档位与输出形态指令。 */
-export function buildAdvisorTierPrompt(tier: AdvisorConsultTier, question: string): string {
-  const header =
-    tier === "fast"
-      ? "[Advisor consult: fast tier]"
-      : "[Advisor consult: deep tier]";
+export function buildAdvisorTierPrompt(
+  tier: AdvisorConsultTier,
+  question: string,
+  formatRetry = false,
+): string {
+  const header = `[Advisor consult: ${tier} tier]`;
   const shape =
     tier === "fast"
-      ? 'Answer with exactly one JSON object: {"verdict":"approve|reject|advise","reason":"one short sentence"}.'
-      : 'Answer with exactly one JSON object: {"verdict":"approve|reject|advise","gap":"what is missing","change":"what to change","next":"what to do after fixing"}. Keep the whole answer under 300 words.';
-  return [header, question, shape].join("\n");
+      ? 'Put one short sentence in "reason".'
+      : 'Use "gap" for what is missing, "change" for what to change, and "next" for what to do after fixing. Keep the whole answer under 300 words.';
+  return [
+    header,
+    question,
+    ...(formatRetry
+      ? ["The previous reply did not contain a usable verdict. Review the question again."]
+      : []),
+    'Return exactly one JSON object, without Markdown or prose outside it. Use "verdict" as the first key, with exactly one value: "approve", "reject", or "advise".',
+    shape,
+  ].join("\n");
 }
 
 /** 顾问判定解析结果。 */

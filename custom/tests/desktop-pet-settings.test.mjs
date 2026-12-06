@@ -4,7 +4,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createDesktopPetSettings } from "../../packages/desktop/src/custom/pet-settings/index.ts";
+import {
+  bindPetOverlayScope,
+  createDesktopPetSettings,
+} from "../../packages/desktop/src/custom/pet-settings/index.ts";
 
 const pet = {
   id: "main",
@@ -47,7 +50,24 @@ test("桌宠配置按字段合并，保留同层宠物，写入鉴权且处理�
   await writeFile(runtimeFile, JSON.stringify({ port: server.address().port, token }));
   const initial = await bridge.read();
   assert.equal(initial.status, "ready");
-  assert.equal("whisperPrompt" in initial.pets[0], false);
+  // 人设现在是要暴露给表单的字段；仍未公开的字段（如 balanceEnabled）继续被剥掉。
+  assert.equal(initial.pets[0].whisperPrompt, "fixture");
+  assert.equal(initial.pets[0].whisperEnabled, false);
+  assert.equal("balanceEnabled" in initial.pets[0], false);
+  // 全局字段缺失时按内置默认兜底，表单据此提交完整对象。
+  assert.deepEqual(initial.globals, {
+    notificationsEnabled: true,
+    confineToScreen: false,
+    physics: {
+      gravity: 1400,
+      restitution: 0.78,
+      groundFriction: 2.5,
+      ceilingBounce: true,
+      throwPower: 1,
+      petCollision: false,
+    },
+    font: { family: "candy", size: 21, followPet: true },
+  });
   const [width, position] = await Promise.all([
     bridge.update({ id: pet.id, changes: { size: 500 } }),
     bridge.update({ id: pet.id, changes: { position: { marginY: -10 } } }),
@@ -145,3 +165,135 @@ test("支持读取并更新外部角色配置（如 glm-fox），同时关闭余
   assert.equal(config.main.pets[0].display, "none");
 });
 
+test("宠物级新字段与全局字段一次写入；清空人设回落条目级", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "zcode-pet-globals-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const runtimeFile = join(dir, "standalone-runtime.json");
+  const token = "t".repeat(43);
+  const config = {
+    main: {
+      pets: [{ ...pet, whisperEnabled: true }],
+      confineToScreen: false,
+      notificationsEnabled: true,
+      physics: {
+        gravity: 1400,
+        restitution: 0.78,
+        groundFriction: 2.5,
+        ceilingBounce: true,
+        throwPower: 1,
+        petCollision: false,
+      },
+      font: { family: "candy", size: 21, followPet: true },
+      // 未暴露的顶层字段必须原样保留（host 只覆盖本次提交的键）。
+      animationWeights: { idle: 10, turn: 5, move: 5 },
+    },
+  };
+  const server = createServer(async (req, res) => {
+    if (req.url !== "/dsh-pet-7340/config") return res.writeHead(404).end();
+    if (req.method === "PUT") {
+      if (req.headers["x-dsh-pet-token"] !== token) return res.writeHead(403).end();
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      config.main = { ...config.main, ...body };
+    }
+    res.end(JSON.stringify(config));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await writeFile(runtimeFile, JSON.stringify({ port: server.address().port, token }));
+
+  const bridge = createDesktopPetSettings(runtimeFile);
+  const updated = await bridge.update({
+    id: "main",
+    changes: { name: "小狐娘", whisperEnabled: false, whisperPrompt: null },
+    globals: {
+      confineToScreen: true,
+      physics: {
+        gravity: 900,
+        restitution: 0.6,
+        groundFriction: 3,
+        ceilingBounce: false,
+        throwPower: 1.2,
+        petCollision: true,
+      },
+      font: { family: "kaiti", size: 24, followPet: false },
+    },
+  });
+  assert.equal(updated.status, "ready");
+  assert.equal(config.main.pets[0].name, "小狐娘");
+  assert.equal(config.main.pets[0].whisperEnabled, false);
+  // whisperPrompt: null = 清除实例级人设（回落条目级），不是写空串。
+  assert.equal("whisperPrompt" in config.main.pets[0], false);
+  assert.equal(config.main.confineToScreen, true);
+  assert.deepEqual(config.main.physics, {
+    gravity: 900,
+    restitution: 0.6,
+    groundFriction: 3,
+    ceilingBounce: false,
+    throwPower: 1.2,
+    petCollision: true,
+  });
+  assert.deepEqual(config.main.font, { family: "kaiti", size: 24, followPet: false });
+  // 未暴露的顶层字段不被覆盖。
+  assert.deepEqual(config.main.animationWeights, { idle: 10, turn: 5, move: 5 });
+  // 回显：读回值带新全局字段与新宠物级字段。
+  assert.equal(updated.globals.confineToScreen, true);
+  assert.equal(updated.globals.font.family, "kaiti");
+  assert.equal(updated.pets[0].whisperEnabled, false);
+  // 非法全局值（host 整段校验口径）直接拒绝，不写半段。
+  assert.deepEqual(
+    await bridge.update({
+      id: "main",
+      changes: {},
+      globals: {
+        physics: {
+          gravity: -1,
+          restitution: 2,
+          groundFriction: 0,
+          ceilingBounce: true,
+          throwPower: 1,
+          petCollision: false,
+        },
+      },
+    }),
+    { status: "failed" },
+  );
+});
+
+test("显示范围转发给 pet-overlay 控制器；内置 overlay 未起时不可用", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "zcode-pet-scope-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const bridge = createDesktopPetSettings(join(dir, "standalone-runtime.json"));
+  t.after(() => bindPetOverlayScope(undefined));
+
+  // 没有绑定控制器（内置 overlay 未起）：读写都报 unavailable，不写任何配置。
+  assert.deepEqual(await bridge.readScope(), { status: "unavailable" });
+  assert.deepEqual(await bridge.updateScope({ appOnly: true }), { status: "unavailable" });
+
+  let running = true;
+  let stored = { appOnly: false };
+  const calls = [];
+  bindPetOverlayScope({
+    isRunning: () => running,
+    readScope: () => stored,
+    updateScope: (input) => {
+      calls.push(input);
+      stored = input;
+      return stored;
+    },
+  });
+  assert.deepEqual(await bridge.readScope(), { status: "ready", scope: { appOnly: false } });
+  assert.deepEqual(await bridge.updateScope({ appOnly: true }), {
+    status: "ready",
+    scope: { appOnly: true },
+  });
+  assert.deepEqual(calls, [{ appOnly: true }]);
+  // 非法入参不转发。
+  assert.deepEqual(await bridge.updateScope({ appOnly: "yes" }), { status: "failed" });
+  assert.equal(calls.length, 1);
+  // 控制器未运行（窗口未建）时同样不可用。
+  running = false;
+  assert.deepEqual(await bridge.readScope(), { status: "unavailable" });
+  assert.deepEqual(await bridge.updateScope({ appOnly: false }), { status: "unavailable" });
+});

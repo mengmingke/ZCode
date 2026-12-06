@@ -4,7 +4,7 @@
  */
 export const petOverlayModule = {
   id: "pet-overlay",
-  requires: [],
+  requires: ["pet-settings-protocol", "shared"],
   provides: ["pet-overlay"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;

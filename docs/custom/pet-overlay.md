@@ -11,6 +11,8 @@
 - 蓝毛小女仆（`main`）为备选：未安装其素材包时在选择器中置灰并给出安装指引；安装后可选。
 - 余额功能停用（`balanceEnabled: false`）；内置 fox 不启用 AI 碎碎念/对话。
 - 官方构建、Web、手机远控无此能力（`ZCODE_CUSTOM_BUILD` 门控）。
+- 显示范围可切换（2026-12-06 新增）：默认「桌面」= 现状（全局置顶透明窗，压在所有软件之上）。开启「仅在 ZCode 窗口内显示」后，overlay 窗改为 ZCode 主窗口的**附属窗**（owned window）：取消全局置顶，桌面几何换成主窗口内容区，宠物只在 ZCode 窗口内活动，不再压在其他软件或桌面上。
+- 显示范围是 ZCode 侧状态，**不写进 dsh-pet 配置**（host 不认识该字段）：由 `pet-overlay` 独占，持久化在 `<pet-home>/zcode-pet-overlay.json`；设置页经 `pet-settings` 契约命令读写。
 
 ## 状态所有者与接口
 
@@ -20,7 +22,8 @@ pet-overlay 模块（adapters 层，唯一所有者）
   ├─ 首启部署：resources/tools/pet-runtime/fox → DSH_HOME（幂等，按版本标记）
   ├─ overlay BrowserWindow：建窗 / 销毁 /  bounds 跟随（owns 窗口句柄）
   ├─ dsh-pet-bridge:// 协议代理：renderer fetch → 主进程 → 子进程 HTTP（带 token）
-  └─ 活跃角色状态：owns activeCharacter；pet-settings 通过契约命令切换
+  ├─ 活跃角色状态：owns activeCharacter；pet-settings 通过契约命令切换
+  └─ 显示范围：owns appOnly（桌面 / 仅 ZCode 窗口内）+ 持久化 + 运行期重建窗口
 ```
 
 - 数据目录隔离：host 子进程用独立 `DSH_HOME`（app userData 下），避免与外部插件版 dsh-pet 冲突。
@@ -85,13 +88,14 @@ pet-overlay.start()：把包内 tools/pet-runtime/hook-plugin 幂等注册进 ~/
 打一轮安装包要 8–10 分钟，桌宠的渲染端 / host / 素材改动不必走这条路：
 
 ```sh
-node custom/tools/pet-overlay-dev.mjs [--cdp <port>] [--exit-after <ms>]
+node custom/tools/pet-overlay-dev.mjs [--cdp <port>] [--exit-after <ms>] [--app-only]
 ```
 
 - 用仓库自带的 Electron 直接加载**真实的** `pet-overlay` 模块源码（esbuild 现场打包），运行时目录走 `petRuntimeDir()` 的开发态回落 `packages/desktop/bundled-tools/<key>/pet-runtime`。
 - 与已装的 ZCode 完全隔离、可并存：独立 userData（`node_modules/.cache/zcode-pet-dev/`，pet-home 落在里面）、独立 `ZCODE_HOME`（builtin-hook 注册不写 `~/.zcode`）。首次运行把 dev 小狐娘放到左下角并改名，避免与已装实例叠在一起。
 - 每次启动都重置部署标记：素材与配置以 `bundled-tools` 里的最新产物为准（已装实例靠 `deployRevision` 递增才会重部署）。
 - Ctrl+C 结束（连 host 子进程一起收）；`--exit-after` 供脚本化冒烟；`--cdp` 开远程调试端口，可直连渲染页做测量 / 截图（接缝的三组数据就是这样量的）。
+- `--app-only`（2026-12-06 新增）：起一个普通窗口冒充 ZCode 应用窗口并开启「仅在 ZCode 窗口内显示」，启动后打印 overlay 窗的 `parentId` / `alwaysOnTop` / bounds——应用内模式应满足「有 parent + 非全局置顶」，桌面模式相反。dev 每次启动都会重置显示范围文件，两种起点可稳定复现。
 
 各类改动的验证路径：
 
@@ -112,6 +116,9 @@ app ready → 部署 fox 素材（幂等）→ 注册 builtin-hook 进 plugins.d
 会话事件 → CLI hook（DSH_HOME 寻址内置 host）→ POST /work-status → renderer 动画
 角色切换命令 → 写 host 配置（选中 desktop / 其余 none）→ 重建/重定向 overlay 窗
 app 退出 → shutdown host（POST /shutdown 带 token）→ 销毁窗口
+主窗口 move/resize/maximize → 按内容区原点差平移 overlay 窗 + 推 pet:displays（渲染端 relayout 重新夹取并重发 bounds）
+主窗口 minimize/hide/关闭 → 隐藏 overlay 窗；restore/show → showInactive
+显示范围切换命令 → 写 zcode-pet-overlay.json → 销毁并重建 overlay 窗（重建后按新范围取几何）
 ```
 
 - 幂等键：部署按 fox 素材版本标记（当前 `0.3.8:r8`：r2 修复丢失 animations；r3 修复 events.balance 复用 idle 动画杀死随机链；r4 循环素材裁闭环窗口 + turn 池留空；r5 `忙碌` 换成重做版 + `东张西望` 入 turn 池、权重恢复 5；r6 `等待/完成/拖拽悬空` 换 sed2 V3；r7 批量补 14 个插槽动作入池；r8 首帧归一化 + 边缘羽化 + 换片淡化 260ms），重复启动不重复写；重部署整文件覆盖时保留用户在设置页改过的 `name/size/position/display/fixedEnabled/workStatusEnabled`（`fox-config.ts`），其余以模板为准。
@@ -138,12 +145,21 @@ app 退出 → shutdown host（POST /shutdown 带 token）→ 销毁窗口
 | 待机随机链抽到 turn | 播一遍 `东张西望`（约 4.2s）后翻朝向，再接回随机链；不再每段待机都翻转 |
 | 随机小动作换片 | 交叉淡化全程不透明（最低 0.995），无半透明闪烁 |
 | app 退出 | host 子进程随之关闭，无残留 |
+| 设置页开启「仅在 ZCode 窗口内显示」 | 桌宠只出现在 ZCode 窗口内；切到其他软件或看桌面时不再压在它们上面 |
+| 应用内模式下移动 / 缩放 / 最大化 ZCode 窗口 | 桌宠跟随窗口移动，位置按窗口内容区重新夹取，不越出窗口 |
+| 应用内模式下最小化 / 隐藏 ZCode 窗口 | overlay 窗同步隐藏；恢复后重新显示 |
+| 应用内模式下拖拽 / 点击 / 抛掷 | 仍在窗口内生效，抛掷不飞出窗口边界 |
+| 设置页关闭该开关 | 恢复全局置顶的桌面模式 |
+| 设置页改名称 / 碎碎念开关 / 人设 / 物理 / 字体 / 锁定当前屏幕 / 系统通知 | 保存后 host 配置生效，重新读取回显新值 |
 | 安装包体积 | 增量约 +20MB（audit-bundle-size） |
 
 ## 风险
 
 - **Windows 透明窗渲染**：dsh-pet 原靠进程级 `disableHardwareAcceleration`/`force-device-scale-factor=1` 规避黑边/DPI 问题；内置后不动 ZCode 全局开关，`scale=1`。须实机验证透明窗质量，必要时窗口级缓解或回退评估。
 - **vendored bundle 补丁**：`DSH_PET_NO_DESKTOP` 守卫为最小一处；若字符串定位不稳，回退「代理层改写 /config display」零补丁方案。同片重播与 plus-lighter 两处补丁同理，定位不到即打包失败；plus-lighter 让视频层多一道合成混合，dev 宿主（与安装包同一 Electron）实测正常，个别显卡驱动若出现闪烁可单独去掉 `patchCrossfadeBlend`（代价仅是换片恢复透明度下陷，循环接缝不受影响）。
+
+- **附属窗层级**：Windows 上 owned window 始终在 owner 之上、但会被其它应用窗口遮住（这正是应用内模式要的效果）；macOS / Linux 的 owner 语义不同，应用内模式在这些平台只保证「取消全局置顶 + 限制在主窗口内容区」。多窗口时取第一个应用窗口（`getApplicationWindowsExcludingCuaIndicator()[0]`），不随焦点窗口切换。
+- **应用内模式与 dsh-pet 几何**：渲染端把主窗口内容区当成唯一一块「屏幕」，漫游 / 抛掷 / 角落定位都按它算；窗口小于宠物时宠物会被夹进窗口但可能部分出窗，属预期。
 
 ## 蓝毛小女仆备选安装指引
 

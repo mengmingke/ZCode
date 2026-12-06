@@ -31,6 +31,7 @@ function cloneSettings(settings: AdvisorSettings): AdvisorSettings {
     model: { ...settings.model },
     fastTier: { ...settings.fastTier },
     deepTier: { ...settings.deepTier },
+    commitmentTier: { ...settings.commitmentTier },
     timeoutMs: { ...settings.timeoutMs },
   };
 }
@@ -88,8 +89,11 @@ export function createDesktopAdvisorSettings(options: { path?: string } = {}): A
         const path = filePath();
         const current = await readSettingsFile(path);
         // 缺失或损坏时以默认配置为底；损坏文件保存一次即可修复。
-        const base = current.status === "ready" ? cloneSettings(current.settings) : cloneSettings(defaultAdvisorSettings);
-        // 顶层键合并：model / fastTier / deepTier / timeoutMs 整体替换，不做深合并。
+        const base =
+          current.status === "ready"
+            ? cloneSettings(current.settings)
+            : cloneSettings(defaultAdvisorSettings);
+        // 顶层键合并：各嵌套对象整体替换，不做深合并。
         const merged = advisorSettingsSchema.safeParse({ ...base, ...parsed.data });
         if (!merged.success) return { status: "invalid" };
         try {

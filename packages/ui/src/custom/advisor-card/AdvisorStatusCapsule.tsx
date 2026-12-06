@@ -26,12 +26,11 @@ import {
 import { getAdvisorCardMessages, type AdvisorCardMessages } from "./messages.js";
 import type { AdvisorStatusCapsuleProps } from "./contract.js";
 
+const CONSULTING_MOTION = "animate-spin motion-reduce:animate-none";
+
 /** 胶囊图标的语义色：六态各不同，窄屏折叠文案后仍靠图标辨态。 */
 const STATE_ICON: Record<AdvisorConsultState, { className: string; Icon: LucideIcon }> = {
-  consulting: {
-    className: "text-warning animate-spin motion-reduce:animate-none",
-    Icon: LoaderCircleIcon,
-  },
+  consulting: { className: `text-warning ${CONSULTING_MOTION}`, Icon: LoaderCircleIcon },
   approved: { className: "text-success", Icon: CheckCircleIcon },
   rejected: { className: "text-destructive", Icon: XCircleIcon },
   advised: { className: "text-foreground", Icon: LightbulbIcon },
@@ -108,7 +107,12 @@ export function AdvisorConsultDetails({
             STATE_PILL[latest.state],
           )}
         >
-          <Icon aria-hidden="true" className="size-3" />
+          <span
+            aria-hidden="true"
+            className={latest.state === "consulting" ? CONSULTING_MOTION : undefined}
+          >
+            <Icon className="size-3" />
+          </span>
           {messages.stateLabels[latest.state]}
         </span>
         <span className="truncate text-foreground-subtlest">

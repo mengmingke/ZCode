@@ -7,5 +7,6 @@
     "types": ["node", "electron"]
   },
   "include": ["src/custom/pet-overlay"],
-  "references": []
+  // [custom] pet-overlay：显示范围（appOnly）用 shared 的协议 schema 与类型。
+  "references": [{ "path": "../shared" }]
 }

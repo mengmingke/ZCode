@@ -14,28 +14,24 @@ export const advisorTierSchema = z.strictObject({
 
 /**
  * 深审档另有独立预算（2026-12-05：快判曾当轮吃光共享预算，深审在装机版从未运行）。
- * 可选 + core 侧默认（每轮 1 / 每会话 6），旧 advisor.json 缺这两键仍能解析，不会静默禁用。
+ * 旧 advisor.json 缺少每轮预算时仍能解析。
  */
 export const advisorDeepTierSchema = advisorTierSchema.extend({
   perTurnBudget: positiveInt.optional(),
-  perSessionBudget: positiveInt.optional(),
 });
 
-/**
- * 承诺型把关（方案批准/子代理派发/完成声明）的独立预算：与回复前/连败的深审预算互不挤占
- * （2026-12-05 用户裁决"独立承诺预算"——派发每轮可多次且签名各异，共享会饿死回复前把关）。
- * 可选 + core 侧默认（每轮 2 / 每会话 8），旧 advisor.json 缺键仍能解析。
- */
+export const ADVISOR_DEEP_TURN_BUDGET_DEFAULT = 10;
+export const ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT = 10;
+
 export const advisorCommitmentTierSchema = z.strictObject({
   perTurnBudget: positiveInt.optional(),
-  perSessionBudget: positiveInt.optional(),
 });
 
 /**
  * 顾问全局配置。文件落在 `<cliStorageRoot>/advisor.json`，core **每次咨询时读**，
  * 因此改文件下一次咨询即生效；文件缺失或损坏一律降级为默认关闭。
  */
-export const advisorSettingsSchema = z.strictObject({
+const currentAdvisorSettingsSchema = z.strictObject({
   enabled: z.boolean(),
   /** 顾问模型完整三元组；必须 ≠ 主模型（consult 时校验，相同时静默跳过）。 */
   model: z.strictObject({
@@ -46,25 +42,45 @@ export const advisorSettingsSchema = z.strictObject({
   /** 步级周期：每 N 个 model step 允许一次周期咨询。 */
   intervalSteps: positiveInt,
   perTurnBudget: positiveInt,
-  perSessionBudget: positiveInt,
   cooldownSteps: nonNegativeInt,
   minNewTokens: nonNegativeInt,
   fastTier: advisorTierSchema,
   deepTier: advisorDeepTierSchema,
-  commitmentTier: advisorCommitmentTierSchema,
+  // 旧版配置没有承诺预算，读取时补默认值而不是把整份配置判为无效。
+  commitmentTier: advisorCommitmentTierSchema.default(() => ({
+    perTurnBudget: ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT,
+  })),
   timeoutMs: z.strictObject({ fast: positiveInt, deep: positiveInt }),
 });
 
-/** 深审独立预算默认值（core 读取缺省键时套用，与 defaultAdvisorSettings 同源）。 */
-export const ADVISOR_DEEP_TURN_BUDGET_DEFAULT = 1;
-export const ADVISOR_DEEP_SESSION_BUDGET_DEFAULT = 6;
+function omitSessionBudget(value: unknown) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    !Object.hasOwn(value, "perSessionBudget")
+  )
+    return value;
+  const { perSessionBudget: _retired, ...current } = value as Record<string, unknown>;
+  return current;
+}
 
-/** 承诺型把关独立预算默认值（方案批准/子代理派发/完成声明共用，与回复前/连败互不挤占）。 */
-export const ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT = 2;
-export const ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT = 8;
+// 仅在读取旧配置时忽略退役键，不能放宽对其他未知字段的校验。
+export const advisorSettingsSchema = z.preprocess((value) => {
+  const current = omitSessionBudget(value);
+  if (!current || typeof current !== "object" || Array.isArray(current)) return current;
+  const settings = current as Record<string, unknown>;
+  return {
+    ...settings,
+    deepTier: omitSessionBudget(settings.deepTier),
+    commitmentTier: omitSessionBudget(settings.commitmentTier),
+  };
+}, currentAdvisorSettingsSchema);
 
-/** 表单只提交改动的顶层键；未提交的键保持原值。 */
-export const advisorSettingsUpdateSchema = advisorSettingsSchema.partial();
+// Zod 4 的 partial 仍会填默认值，更新时不能用默认预算覆盖未提交的设置。
+export const advisorSettingsUpdateSchema = currentAdvisorSettingsSchema
+  .partial()
+  .extend({ commitmentTier: advisorCommitmentTierSchema.optional() });
 
 export type AdvisorSettings = z.infer<typeof advisorSettingsSchema>;
 export type AdvisorSettingsUpdate = z.infer<typeof advisorSettingsUpdateSchema>;
@@ -72,10 +88,13 @@ export type AdvisorSettingsUpdate = z.infer<typeof advisorSettingsUpdateSchema>;
 /** 默认关闭；档位与预算取 docs/custom/advisor.md §3.2/§3.3/§3.4 的口径。 */
 export const defaultAdvisorSettings: AdvisorSettings = {
   enabled: false,
-  model: { providerId: "zhipu", modelId: "glm-5.3", reasoningLevel: "high" },
-  intervalSteps: 4,
-  perTurnBudget: 3,
-  perSessionBudget: 12,
+  model: {
+    providerId: "account:bigmodel-individual-coding-plan",
+    modelId: "GLM-5.4",
+    reasoningLevel: "high",
+  },
+  intervalSteps: 10,
+  perTurnBudget: 20,
   cooldownSteps: 3,
   minNewTokens: 2000,
   // 输出上限是"帽子"非预留：扩帽不增基础成本，只防截断。150→400（判定 JSON 写不完）→1024
@@ -83,16 +102,14 @@ export const defaultAdvisorSettings: AdvisorSettings = {
   // 给长思考+三段式建议留足余量）。实际上限仍被 resolveAdvisorMaxOutputTokens 按模型 max 与剩余窗口封顶。
   fastTier: { reasoningLevel: "low", maxOutputTokens: 2048 },
   deepTier: {
-    reasoningLevel: "high",
+    reasoningLevel: "max",
     maxOutputTokens: 16384,
     perTurnBudget: ADVISOR_DEEP_TURN_BUDGET_DEFAULT,
-    perSessionBudget: ADVISOR_DEEP_SESSION_BUDGET_DEFAULT,
   },
   commitmentTier: {
     perTurnBudget: ADVISOR_COMMITMENT_TURN_BUDGET_DEFAULT,
-    perSessionBudget: ADVISOR_COMMITMENT_SESSION_BUDGET_DEFAULT,
   },
-  timeoutMs: { fast: 30_000, deep: 90_000 },
+  timeoutMs: { fast: 60_000, deep: 120_000 },
 };
 
 export type AdvisorSettingsResult =

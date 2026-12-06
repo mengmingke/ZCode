@@ -48,13 +48,64 @@ test("配置文件缺失时 read 返回 missing，保存后创建文件并只改
   assert.equal(reread.status === "ready" && reread.settings.enabled, true);
 });
 
+test("旧配置缺少承诺预算时可直接读取，不改写文件", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "zcode-advisor-legacy-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const file = join(dir, "advisor.json");
+  const bridge = createDesktopAdvisorSettings({ path: file });
+  const legacy = { ...defaultAdvisorSettings, enabled: true, intervalSteps: 10 };
+  delete legacy.commitmentTier;
+  const raw = JSON.stringify(legacy);
+  await writeFile(file, raw, "utf8");
+
+  assert.deepEqual(await bridge.read(), {
+    status: "ready",
+    settings: { ...legacy, commitmentTier: { perTurnBudget: 10 } },
+  });
+  assert.equal(await readFile(file, "utf8"), raw);
+});
+
+test("读取忽略旧会话上限，保存只移除退役字段", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "zcode-advisor-legacy-budget-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const file = join(dir, "advisor.json");
+  const bridge = createDesktopAdvisorSettings({ path: file });
+  const current = {
+    ...defaultAdvisorSettings,
+    enabled: true,
+    perTurnBudget: 7,
+    deepTier: { ...defaultAdvisorSettings.deepTier, perTurnBudget: 5 },
+    commitmentTier: { perTurnBudget: 4 },
+  };
+  const raw = JSON.stringify({
+    ...current,
+    perSessionBudget: 1,
+    deepTier: { ...current.deepTier, perSessionBudget: 2 },
+    commitmentTier: { ...current.commitmentTier, perSessionBudget: 3 },
+  });
+  await writeFile(file, raw, "utf8");
+
+  assert.deepEqual(await bridge.read(), { status: "ready", settings: current });
+  assert.equal(await readFile(file, "utf8"), raw);
+  assert.deepEqual(await bridge.update({ perSessionBudget: 9 }), { status: "invalid" });
+  assert.equal(await readFile(file, "utf8"), raw);
+
+  const updated = { ...current, intervalSteps: 8 };
+  assert.deepEqual(await bridge.update({ intervalSteps: 8 }), {
+    status: "ready",
+    settings: updated,
+  });
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), updated);
+});
+
 test("按顶层键合并：改数值不动 model/timeoutMs，改 model 整体替换", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "zcode-advisor-merge-"));
   t.after(() => rm(dir, { force: true, recursive: true }));
   useStorageDir(t, dir);
   const bridge = createDesktopAdvisorSettings();
 
-  await bridge.update({ enabled: true });
+  const commitmentTier = { perTurnBudget: 4 };
+  await bridge.update({ enabled: true, commitmentTier });
   const afterInterval = await bridge.update({ intervalSteps: 8 });
   assert.equal(afterInterval.status, "ready");
   const intervalSettings = afterInterval.status === "ready" ? afterInterval.settings : undefined;
@@ -62,6 +113,7 @@ test("按顶层键合并：改数值不动 model/timeoutMs，改 model 整体替
   // 没提交的顶层键保持原值。
   assert.deepEqual(intervalSettings?.model, defaultAdvisorSettings.model);
   assert.deepEqual(intervalSettings?.timeoutMs, defaultAdvisorSettings.timeoutMs);
+  assert.deepEqual(intervalSettings?.commitmentTier, commitmentTier);
   assert.equal(intervalSettings?.enabled, true);
 
   const afterModel = await bridge.update({
@@ -116,6 +168,9 @@ test("非法入参返回 invalid 且不写文件", async (t) => {
   // 文件还不存在时，非法入参也不能把文件创建出来。
   assert.deepEqual(await bridge.update({ perTurnBudget: 0 }), { status: "invalid" });
   assert.deepEqual(await bridge.update({ enabled: "yes" }), { status: "invalid" });
+  assert.deepEqual(await bridge.update({ commitmentTier: { perTurnBudget: 0 } }), {
+    status: "invalid",
+  });
   assert.deepEqual(
     await bridge.update({ model: { providerId: "zhipu", modelId: "", reasoningLevel: "high" } }),
     { status: "invalid" },

@@ -28,7 +28,7 @@ import type {
   AdvisorModelIdentity,
   AdvisorSkipReason,
 } from "./contract.js";
-import { evaluateAdvisorGates, isAdvisorCommitmentTrigger } from "./gates.js";
+import { evaluateAdvisorGates, resolveAdvisorBudget } from "./gates.js";
 import { buildAdvisorProjection } from "./projection.js";
 import {
   ADVISOR_SYSTEM_PROMPT,
@@ -64,6 +64,7 @@ export async function runAdvisorConsult(
   request: AdvisorConsultRequest,
 ): Promise<AdvisorConsultOutcome> {
   const state = advisorRuntimeState(runtime);
+  const turnId = state.currentTurnId;
   const identity: AdvisorEventIdentity = {
     consultId: `advisor_${crypto.randomUUID()}`,
     sessionId: (request.sessionId ?? runtime.sessionId) as AdvisorConsultPayload["sessionId"],
@@ -87,9 +88,13 @@ export async function runAdvisorConsult(
   let binding:
     | { requestDependencies: ModelRequestDependencies | undefined; release(): void }
     | undefined;
-  // 只有真正取到租约的那次咨询才允许在 finally 里复位 in-flight：被闸门挡下的跳过路径也会走
-  // finally，无条件复位会掐掉另一个正在跑的咨询的租约，让「同一时刻只咨询一次」失效。
+  // 只有取过租约的一方才能复位 in-flight。
   let leaseAcquired = false;
+  let abortSignal: AbortSignal | undefined;
+  let usage: AdvisorConsultUsage | undefined;
+  let pendingUsage:
+    | { attemptIndex: number; networkEventStartIndex: number; startedAt: number }
+    | undefined;
   try {
     // 顾问模型必须 ≠ 主模型；主模型身份未知时同样跳过——「没法比较」不等于「可以自审」。
     const mainModel = request.mainModel ?? sessionMainModel(runtime);
@@ -120,22 +125,9 @@ export async function runAdvisorConsult(
     });
     if (!gate.ok) return await skipAdvisorConsult(runtime, identity, gate.reason);
 
-    // 取租约：同一时刻只允许一个咨询。预算与冷却按**实际发出的请求**计（含失败），防止对
-    // 不可用的顾问模型无限重试；去重签名等拿到可解析判定后再登记（审查缺陷 4）。
-    // 预算分档（2026-12-05）：快判与深审各计各的，深审不再被快判当轮吃光预算饿死。
-    state.inFlight = true;
+    const budget = resolveAdvisorBudget({ settings, tier: request.tier, trigger: request.trigger });
     leaseAcquired = true;
-    if (isAdvisorCommitmentTrigger(request.trigger)) {
-      state.turnCommitmentCount += 1;
-      state.sessionCommitmentCount += 1;
-    } else if (request.tier === "deep") {
-      state.turnDeepConsultCount += 1;
-      state.sessionDeepConsultCount += 1;
-    } else {
-      state.turnConsultCount += 1;
-      state.sessionConsultCount += 1;
-    }
-    state.lastConsultModelStep = request.modelStep;
+    state.inFlight = true;
     if (request.batchKey) state.batchLeaseKey = request.batchKey;
 
     await emitAdvisorEvent(runtime, { ...identity, state: "consulting" });
@@ -150,38 +142,55 @@ export async function runAdvisorConsult(
       request.tier === "fast" ? settings.fastTier : settings.deepTier,
       projection.tokens,
     );
-    const result = await requestAdvisorText(runtime, {
-      abortSignal: advisorAbortSignal(runtime, settings, request),
-      events,
-      maxOutputTokens,
-      model,
-      projection,
-      question: request.question,
-      tier: request.tier,
-      traceContext: runtime.rootTraceContext,
-    });
-    await recordModelUsageFact(runtime, {
-      events,
-      model,
-      networkEventStartIndex: 0,
-      querySource: "advisor",
-      result,
-      startedAt,
-      status: "completed",
-      traceContext: usageTraceContext,
-    });
-    const usage = advisorUsageOf(result.usage);
-    const reasoningText = advisorReasoningText(result);
-    const verdict = parseAdvisorVerdict(result.text);
-    if (!verdict) {
-      // 解析不出判定：不给建议也不拦主任务，按不可用记账；不占本桶每轮预算（见 catch 同口径）。
-      if (isAdvisorCommitmentTrigger(request.trigger)) {
-        state.turnCommitmentCount = Math.max(0, state.turnCommitmentCount - 1);
-      } else if (request.tier === "deep") {
-        state.turnDeepConsultCount = Math.max(0, state.turnDeepConsultCount - 1);
-      } else {
-        state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
+    abortSignal = advisorAbortSignal(runtime, settings, request);
+    let result: ModelTextResult;
+    let verdict: ReturnType<typeof parseAdvisorVerdict>;
+    for (let attemptIndex = 0; ; attemptIndex += 1) {
+      abortSignal.throwIfAborted();
+      // 失败与格式纠正都计入当轮；换轮后的迟到咨询不能扣新一轮的名额。
+      if (state.currentTurnId !== turnId)
+        throw new DOMException("Advisor turn changed", "AbortError");
+      state[budget.turnCount] += 1;
+      state.lastConsultModelStep = request.modelStep;
+      pendingUsage = { attemptIndex, networkEventStartIndex: events.length, startedAt: Date.now() };
+      result = await requestAdvisorText(runtime, {
+        abortSignal,
+        events,
+        formatRetry: attemptIndex > 0,
+        maxOutputTokens,
+        model,
+        projection,
+        question: request.question,
+        tier: request.tier,
+        traceContext: runtime.rootTraceContext,
+      });
+      usage = advisorUsageOf(result.usage, usage);
+      await recordModelUsageFact(runtime, {
+        ...pendingUsage,
+        events,
+        model,
+        querySource: "advisor",
+        result,
+        status: "completed",
+        traceContext: usageTraceContext,
+      });
+      pendingUsage = undefined;
+      abortSignal.throwIfAborted();
+      if (state.currentTurnId !== turnId)
+        throw new DOMException("Advisor turn changed", "AbortError");
+      verdict = parseAdvisorVerdict(result.text);
+      // 正常结束的正文也可能没判定；本轮有余量才纠正一次，不猜结论、不重置时限、不重发正文。
+      if (
+        verdict ||
+        attemptIndex > 0 ||
+        result.finishReason !== "stop" ||
+        !result.text.trim() ||
+        state[budget.turnCount] >= budget.turnLimit
+      ) {
+        break;
       }
+    }
+    if (!verdict) {
       await emitAdvisorEvent(runtime, {
         ...identity,
         state: "unavailable",
@@ -197,6 +206,7 @@ export async function runAdvisorConsult(
     state.lastConsultTokens = projection.tokens;
     state.lastProjectionHash = projection.hash;
     const adviceText = formatAdvisorAdvice(verdict);
+    const reasoningText = advisorReasoningText(result);
     const outcomeState =
       verdict.verdict === "approve"
         ? "approved"
@@ -221,29 +231,19 @@ export async function runAdvisorConsult(
       usage,
     };
   } catch (error) {
-    const skipReason = advisorFailureReason(runtime, request, error, modelPhase);
-    // 失败/中断的咨询没有产出判定：回滚每轮预算，否则工具级死尝试会吃光预算、饿死 Stop 级把关
-    // （2026-12-05 实机）。会话预算与冷却仍按实际请求计，继续兜住对不可用模型的重试。
-    // 只回滚自己取过租约的那次：计数前的异常（投影/闸门抛错）不能减别人的预算。回滚只动本档计数。
-    if (leaseAcquired) {
-      if (isAdvisorCommitmentTrigger(request.trigger)) {
-        state.turnCommitmentCount = Math.max(0, state.turnCommitmentCount - 1);
-      } else if (request.tier === "deep") {
-        state.turnDeepConsultCount = Math.max(0, state.turnDeepConsultCount - 1);
-      } else {
-        state.turnConsultCount = Math.max(0, state.turnConsultCount - 1);
-      }
-    }
-    if (model) {
+    const skipReason =
+      leaseAcquired && state.currentTurnId !== turnId
+        ? "aborted"
+        : advisorFailureReason(runtime, request, abortSignal?.reason ?? error, modelPhase);
+    if (model && pendingUsage) {
       // 用量记账本身失败也不能让顾问异常冒到主任务：再包一层。
       try {
         await recordModelUsageFact(runtime, {
+          ...pendingUsage,
           error,
           events,
           model,
-          networkEventStartIndex: 0,
           querySource: "advisor",
-          startedAt,
           status: skipReason === "aborted" ? "cancelled" : "error",
           traceContext: usageTraceContext,
         });
@@ -273,6 +273,7 @@ export async function runAdvisorConsult(
         state: "unavailable",
         skipReason,
         durationMs: Date.now() - startedAt,
+        usage,
         model: model ? advisorModelIdentity(model) : undefined,
       });
     } catch (emitError) {
@@ -285,9 +286,8 @@ export async function runAdvisorConsult(
         status: "failed",
       });
     }
-    return { state: "unavailable", skipReason };
+    return { state: "unavailable", skipReason, usage };
   } finally {
-    // 无论走哪条路径都复位：in-flight 卡死会让顾问在本 runtime 内永久静默。
     if (leaseAcquired) state.inFlight = false;
     binding?.release();
   }
@@ -396,6 +396,7 @@ async function requestAdvisorText(
   input: {
     abortSignal: AbortSignal;
     events: SessionEvent[];
+    formatRetry: boolean;
     maxOutputTokens: number;
     model: Model;
     projection: { entries: RuntimeMessageEntry[]; cacheAnchorEntry?: RuntimeMessageEntry };
@@ -412,7 +413,7 @@ async function requestAdvisorText(
     skipCacheWrite: true,
     // 断点锚到稳定历史前缀末尾：快判剥待结果工具调用使最后投影条目易变，锚稳定条才能跨咨询复用缓存。
     cacheControlAnchorEntry: input.projection.cacheAnchorEntry,
-    prompt: buildAdvisorTierPrompt(input.tier, input.question),
+    prompt: buildAdvisorTierPrompt(input.tier, input.question, input.formatRetry),
   });
   using statusSink = runtime.createModelStatusSink(input.traceContext, input.events, {
     persist: false,
@@ -493,13 +494,16 @@ function advisorModelIdentity(model: Model): AdvisorModelIdentity {
   };
 }
 
-function advisorUsageOf(usage: ModelUsage | undefined): AdvisorConsultUsage {
+function advisorUsageOf(
+  usage: ModelUsage | undefined,
+  previous: AdvisorConsultUsage | undefined,
+): AdvisorConsultUsage {
   return {
-    input: usage?.inputTokens ?? 0,
-    cacheRead: usage?.cacheReadTokens ?? 0,
-    cacheWrite: usage?.cacheWriteTokens ?? 0,
-    output: usage?.outputTokens ?? 0,
-    reasoning: usage?.reasoningTokens ?? 0,
+    input: (previous?.input ?? 0) + (usage?.inputTokens ?? 0),
+    cacheRead: (previous?.cacheRead ?? 0) + (usage?.cacheReadTokens ?? 0),
+    cacheWrite: (previous?.cacheWrite ?? 0) + (usage?.cacheWriteTokens ?? 0),
+    output: (previous?.output ?? 0) + (usage?.outputTokens ?? 0),
+    reasoning: (previous?.reasoning ?? 0) + (usage?.reasoningTokens ?? 0),
   };
 }
 

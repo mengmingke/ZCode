@@ -296,6 +296,9 @@ contextBridge.exposeInMainWorld("zcode", {
       launch: () => ipcRenderer.invoke(DesktopPetSettingsChannels.Launch),
       openMaidGuide: () => ipcRenderer.invoke(DesktopPetSettingsChannels.OpenMaidGuide),
       openConfigDir: () => ipcRenderer.invoke(DesktopPetSettingsChannels.OpenConfigDir),
+      // [custom] pet-overlay：显示范围（仅在 ZCode 窗口内显示）读写
+      readScope: () => ipcRenderer.invoke(DesktopPetSettingsChannels.ScopeRead),
+      updateScope: (input) => ipcRenderer.invoke(DesktopPetSettingsChannels.ScopeUpdate, input),
     } satisfies DesktopPetSettingsPort,
   } : {}),
   // [custom] desktop-advisor-settings

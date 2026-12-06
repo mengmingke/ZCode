@@ -1,9 +1,20 @@
+import type { BrowserWindow } from "electron";
+import type { DesktopPetScope } from "@zcode/shared";
+
 /** 内置桌宠 overlay 的公开契约：主进程唯一所有者，封装 host 子进程与透明窗口。 */
 
 export interface PetOverlayLogger {
   info: (...args: unknown[]) => void;
   warn: (...args: unknown[]) => void;
   error: (...args: unknown[]) => void;
+}
+
+export interface PetOverlayOptions {
+  /**
+   * 解析 ZCode 应用主窗口（仅「在 ZCode 窗口内显示」模式用）。缺省 = 没有可用应用窗口，
+   * 该模式下不建窗，等窗口出现后由轮询重建。
+   */
+  resolveAppWindow?: () => BrowserWindow | undefined;
 }
 
 export interface PetOverlayController {
@@ -13,6 +24,10 @@ export interface PetOverlayController {
   stop(): Promise<void>;
   /** 当前是否已就绪（host 可达且窗口已建）。 */
   isRunning(): boolean;
+  /** 当前显示范围：`appOnly` = true 时桌宠只在 ZCode 窗口内显示。 */
+  readScope(): DesktopPetScope;
+  /** 切换显示范围：持久化到 pet-home 并立即重建 overlay 窗。 */
+  updateScope(input: DesktopPetScope): DesktopPetScope;
 }
 
 export const PetOverlayChannels = {

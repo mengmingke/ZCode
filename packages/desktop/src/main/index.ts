@@ -257,6 +257,7 @@ import {
   registerPetOverlayProtocol,
   type PetOverlayController,
 } from "../custom/pet-overlay/index.js"; // [custom] pet-overlay
+import { bindPetOverlayScope } from "../custom/pet-settings/index.js"; // [custom] pet-overlay
 import { ensureWindowsGitBinaryEnv } from "../custom/windows-git-discovery/index.js"; // [custom] windows-git-discovery
 import { createExecutableFileOpenConfirmer } from "@desktop/main/file-open-apps/index.js";
 import { registerAppControlNavigationIpc } from "#src/app-control-navigation/main.js";
@@ -2351,8 +2352,12 @@ app.whenReady().then(async () => {
     if (gitDiscovery.status === "discovered") {
       initialRuntimeProcessEnvPreparation = null;
     }
-    petOverlayController = createPetOverlay(logger);
+    petOverlayController = createPetOverlay(logger, {
+      // 「仅在 ZCode 窗口内显示」用：取第一个应用窗口（不含 CUA 指示窗）。
+      resolveAppWindow: () => getApplicationWindowsExcludingCuaIndicator()[0],
+    });
     registerPetOverlayIpc(petOverlayController);
+    bindPetOverlayScope(petOverlayController); // [custom] pet-overlay：设置页显示范围命令转发
     void petOverlayController.start();
   }
   installLocalMediaPreviewProtocol(session.defaultSession.protocol, {

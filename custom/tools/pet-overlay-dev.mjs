@@ -2,9 +2,10 @@
 // TS 源码），运行时目录走 petRuntimeDir() 的开发态回落 packages/desktop/bundled-tools/<key>/pet-runtime。
 // 改了渲染端 / host / fox 素材后：pnpm prepare:pet-runtime → 重跑本脚本即可看效果，不用打安装包，
 // 也不用退出正在运行的 ZCode（独立 userData，不与已装实例抢单实例锁）。
-// 运行：node custom/tools/pet-overlay-dev.mjs [--cdp <port>] [--exit-after <ms>]   → Ctrl+C 结束
+// 运行：node custom/tools/pet-overlay-dev.mjs [--cdp <port>] [--exit-after <ms>] [--app-only]   → Ctrl+C 结束
 //   --cdp         开远程调试端口，可直连渲染页做测量/截图
 //   --exit-after  到点自动收尾退出（脚本化冒烟用）
+//   --app-only    模拟一个 ZCode 应用窗口并开启「仅在 ZCode 窗口内显示」（验证附属窗 / 跟随 / 显隐同步用）
 import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -48,7 +49,8 @@ if (!process.versions.electron) {
   // overlay 窗没有关闭按钮，只能 Ctrl+C；连同 host 子进程一起收掉，别留孤儿。
   for (const sig of ["SIGINT", "SIGTERM"]) {
     process.on(sig, () => {
-      if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+      if (process.platform === "win32")
+        spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
       else child.kill("SIGTERM");
     });
   }
@@ -66,6 +68,8 @@ if (!process.versions.electron) {
 function resetDevHome(petHome) {
   const petRoot = path.join(petHome, "dsh-pet");
   rmSync(path.join(petRoot, ".fox-deployed"), { force: true });
+  // 显示范围每次重置：dev 宿主要能稳定复现「桌面模式」与「应用内模式」两种起点。
+  rmSync(path.join(petHome, "zcode-pet-overlay.json"), { force: true });
   const config = path.join(petRoot, "main-config.jsonc");
   if (existsSync(config)) return;
   // 首次运行放到左下角并改名，避免和已装实例（右下角）叠成两只。
@@ -73,7 +77,13 @@ function resetDevHome(petHome) {
   writeFileSync(
     config,
     JSON.stringify({
-      pets: [{ id: "glm-fox", name: "GLM小狐娘(dev)", position: { corner: "bottom-left", marginX: 360, marginY: 100 } }],
+      pets: [
+        {
+          id: "glm-fox",
+          name: "GLM小狐娘(dev)",
+          position: { corner: "bottom-left", marginX: 360, marginY: 100 },
+        },
+      ],
     }),
     "utf8",
   );
@@ -92,13 +102,51 @@ async function run() {
   const overlay = await import(pathToFileURL(process.env.ZCODE_PET_DEV_BUNDLE).href);
   overlay.registerPetOverlayProtocol();
   await app.whenReady();
-  const controller = overlay.createPetOverlay({
-    info: console.info,
-    warn: console.warn,
-    error: console.error,
-  });
+  // --app-only：起一个普通窗口冒充 ZCode 应用窗口，overlay 据它取附属窗关系与窗口内几何。
+  let fakeAppWindow;
+  if (process.argv.includes("--app-only")) {
+    const { BrowserWindow } = await import("electron");
+    fakeAppWindow = new BrowserWindow({
+      width: 900,
+      height: 600,
+      x: 160,
+      y: 140,
+      title: "ZCode 应用窗口（dev 模拟）",
+      backgroundColor: "#1f2430",
+    });
+    await fakeAppWindow.loadURL(
+      "data:text/html,<body style='margin:0;background:%231f2430;color:%23fff;font:16px sans-serif'><p style='padding:24px'>dev 模拟的 ZCode 应用窗口：桌宠应只在这个窗口内活动</p>",
+    );
+  }
+  const controller = overlay.createPetOverlay(
+    {
+      info: console.info,
+      warn: console.warn,
+      error: console.error,
+    },
+    { resolveAppWindow: () => fakeAppWindow },
+  );
   overlay.registerPetOverlayIpc(controller);
   await controller.start();
+  if (fakeAppWindow) controller.updateScope({ appOnly: true });
+  console.info(
+    "[pet-overlay-dev] scope",
+    controller.readScope(),
+    "running",
+    controller.isRunning(),
+  );
+  // 窗口状态自检：应用内模式应满足「有 parent + 非全局置顶」，桌面模式相反。
+  const { BrowserWindow } = await import("electron");
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win === fakeAppWindow || win.isDestroyed()) continue;
+    console.info("[pet-overlay-dev] overlay window", {
+      id: win.id,
+      parentId: win.getParentWindow()?.id ?? null,
+      alwaysOnTop: win.isAlwaysOnTop(),
+      bounds: win.getContentBounds(),
+      appContentBounds: fakeAppWindow?.getContentBounds() ?? null,
+    });
+  }
 
   let quitting = false;
   const quit = () => {

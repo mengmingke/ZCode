@@ -2071,7 +2071,7 @@ modules:
   - id: pet-overlay
     roots: [packages/desktop/src/custom/pet-overlay]
     managed: true
-    requires: []
+    requires: [pet-settings-protocol, shared]
     publicEntrypoints:
       - packages/desktop/src/custom/pet-overlay/index.ts
       - packages/desktop/src/custom/pet-overlay/contract.ts

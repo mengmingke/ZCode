@@ -52,11 +52,7 @@ describe("advisor settings", () => {
     await writeFile(join(dir, "cli", "advisor.json"), "{ not json", "utf8");
     expect(await readAdvisorSettings()).toBeUndefined();
 
-    await writeFile(
-      join(dir, "cli", "advisor.json"),
-      JSON.stringify({ enabled: true }),
-      "utf8",
-    );
+    await writeFile(join(dir, "cli", "advisor.json"), JSON.stringify({ enabled: true }), "utf8");
     expect(await readAdvisorSettings()).toBeUndefined();
   });
 
@@ -92,6 +88,31 @@ describe("advisor settings", () => {
     expect(parsed?.model.modelId).toBe("qwen4-max");
   });
 
+  it("omits only the legacy session limits and still rejects unknown keys and invalid turn limits", () => {
+    const current = { ...defaultAdvisorSettings, enabled: true, perTurnBudget: 7 };
+    const legacy = {
+      ...current,
+      perSessionBudget: 1,
+      deepTier: { ...current.deepTier, perSessionBudget: 2 },
+      commitmentTier: { ...current.commitmentTier, perSessionBudget: 3 },
+    };
+    expect(parseAdvisorSettings(JSON.stringify(legacy))).toEqual(current);
+    expect(parseAdvisorSettings(JSON.stringify({ ...legacy, unexpected: true }))).toBeUndefined();
+    expect(
+      parseAdvisorSettings(
+        JSON.stringify({ ...legacy, deepTier: { ...legacy.deepTier, unexpected: true } }),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseAdvisorSettings(
+        JSON.stringify({
+          ...legacy,
+          commitmentTier: { ...legacy.commitmentTier, perTurnBudget: 0 },
+        }),
+      ),
+    ).toBeUndefined();
+  });
+
   it("accepts a legacy deepTier without independent budgets (backward compatible)", () => {
     // 旧 advisor.json 的 deepTier 没有预算键：可选字段缺省仍能解析，不会静默禁用顾问。
     const legacy = {
@@ -101,10 +122,25 @@ describe("advisor settings", () => {
     const parsed = parseAdvisorSettings(JSON.stringify(legacy));
     expect(parsed).toBeDefined();
     expect(parsed?.deepTier.perTurnBudget).toBeUndefined();
-    expect(parsed?.deepTier.perSessionBudget).toBeUndefined();
-    // 默认配置带深审独立预算（每轮 1 / 每会话 6），core 缺省时套用同源默认。
-    expect(defaultAdvisorSettings.deepTier.perTurnBudget).toBe(1);
-    expect(defaultAdvisorSettings.deepTier.perSessionBudget).toBe(6);
+  });
+
+  it("uses the shipped Advisor preset without enabling unconfigured installs", () => {
+    expect(defaultAdvisorSettings).toEqual({
+      enabled: false,
+      model: {
+        providerId: "account:bigmodel-individual-coding-plan",
+        modelId: "GLM-5.4",
+        reasoningLevel: "high",
+      },
+      intervalSteps: 10,
+      perTurnBudget: 20,
+      cooldownSteps: 3,
+      minNewTokens: 2000,
+      fastTier: { reasoningLevel: "low", maxOutputTokens: 2048 },
+      deepTier: { reasoningLevel: "max", maxOutputTokens: 16384, perTurnBudget: 10 },
+      commitmentTier: { perTurnBudget: 10 },
+      timeoutMs: { fast: 60_000, deep: 120_000 },
+    });
   });
 
   it("does not register hooks or create a runner when the advisor is disabled", async () => {
@@ -116,12 +152,7 @@ describe("advisor settings", () => {
     const createRunner = vi.fn(() => runner);
     const runtime = { sessionId: "session-advisor-off" } as unknown as AgentRuntimeInternal;
 
-    const result = registerAdvisorHooks(
-      runtime,
-      "session-advisor-off",
-      runner,
-      createRunner,
-    );
+    const result = registerAdvisorHooks(runtime, "session-advisor-off", runner, createRunner);
 
     expect(result).toBe(runner);
     expect(register).not.toHaveBeenCalled();
