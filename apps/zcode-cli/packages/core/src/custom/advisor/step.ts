@@ -3,7 +3,7 @@ import { systemReminderAttachmentEntry } from "../../agent/message-history.js";
 import type { AgentRuntimeInternal } from "../../runtime/internal.js";
 import type { InputAttachmentCollectionReason } from "../../runtime/helpers/total-tokens-budget.js";
 import type { RegularTurnLoopState } from "../../runtime/methods/turn-loop-state.js";
-import { appendTurnRequestEntries } from "../../runtime/methods/turn-output-token-continuation.js";
+import { persistAnnouncements } from "../../runtime/methods/context-refresh.js";
 import { runAdvisorConsult } from "./consult.js";
 import { hasSubstantiveConclusion } from "./conclusion.js";
 import type { AdvisorModelIdentity } from "./contract.js";
@@ -84,10 +84,21 @@ async function runAdvisorStepConsultEnabled(
   });
 
   if (!outcome.adviceText) return;
-  // 步级建议与官方附件同形态：只进本次请求，不写历史。
-  appendTurnRequestEntries(state.turnRequestState, [
-    systemReminderAttachmentEntry("tool_hook_context", formatAdvisorStepAdvice(outcome.adviceText)),
-  ]);
+  // 修复原因（2026-12-07）：原先只进轮内请求列表、不写历史，下一轮首请求从历史重建时建议消失，前缀从
+  // 它的位置起对不上，缓存只命中到注入点、之后整段全价。改走官方附件同一条「先落库再提交」通道（与
+  // 工具级 Hook 上下文、Stop 续跑理由一致），轮内与跨轮字节一致；落库失败时既不进请求也不进历史，
+  // 由接缝的 try/catch 记 warn（docs/custom/advisor.md §7、§12.18）。
+  await persistAnnouncements(
+    runtime,
+    state.turnRequestState,
+    [
+      systemReminderAttachmentEntry(
+        "tool_hook_context",
+        formatAdvisorStepAdvice(outcome.adviceText),
+      ),
+    ],
+    state.turnTraceContext,
+  );
 }
 
 function formatAdvisorStepAdvice(adviceText: string): string {

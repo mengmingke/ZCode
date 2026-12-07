@@ -135,6 +135,9 @@ function createAdvisorFixture(
       sessionId: "session-advisor",
     } as TraceContext,
     shutdownSignal: new AbortController().signal,
+    now: () => new Date(0),
+    persistMessage: vi.fn(async () => {}),
+    persistPart: vi.fn(async () => {}),
     config: { toolSearch: { mode: "off" } },
     sessionFeatures: new Set(),
     logger: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn() },
@@ -183,6 +186,7 @@ function createAdvisorFixture(
         },
         upsertToolUsage: async () => {},
         upsertTurnUsage: async () => {},
+        removeMessage: async () => {},
       };
     },
   } as unknown as AgentRuntimeInternal;
@@ -1522,6 +1526,11 @@ describe("advisor step consult", () => {
       stopHookContinuationCount: 0,
       turnAbortSignal: new AbortController().signal,
       turnId: "turn-advisor",
+      turnTraceContext: {
+        traceId: "trace-advisor",
+        sessionId: "session-advisor",
+        turnId: "turn-advisor",
+      } as TraceContext,
       turnRequestState,
       model: { providerId: "test", modelId: "main-model" },
       ...overrides,
@@ -1569,7 +1578,7 @@ describe("advisor step consult", () => {
     expect(fixture.generateTextCalls).toBe(15);
   });
 
-  it("appends the advice to the request without writing history", async () => {
+  it("commits the advice to history and the request as the same entry", async () => {
     await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
     const fixture = createAdvisorFixture({
       generateText: async () => ({
@@ -1587,6 +1596,33 @@ describe("advisor step consult", () => {
     expect(entry.kind).toBe("attachment");
     expect(entry.metadata.source).toBe("tool_hook_context");
     expect(entry.content).toContain("run the tests first");
+    // 修复依据（2026-12-07）：只进请求不进历史，会让下一轮首请求从注入点起掉缓存；
+    // 历史与请求必须是同一条，并先落库，冷恢复后位置不变。
+    expect(vi.mocked(fixture.runtime.persistMessage)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fixture.runtime.persistPart)).toHaveBeenCalledTimes(1);
+    expect(fixture.addEntries).toHaveBeenCalledTimes(1);
+    expect(fixture.addEntries.mock.calls[0]?.[0]).toEqual([entry]);
+  });
+
+  it("injects nothing when the advice cannot be persisted", async () => {
+    await enableAdvisorStorage(advisorSettings({ intervalSteps: 4 }));
+    const fixture = createAdvisorFixture({
+      generateText: async () => ({
+        text: '{"verdict":"advise","reason":"run the tests first"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      }),
+    });
+    vi.mocked(fixture.runtime.persistMessage).mockRejectedValueOnce(
+      new Error("disk unavailable"),
+    );
+    const { state, turnRequestState } = stepState();
+
+    // 落库失败不留半条：既不进请求也不进历史，live 与冷恢复不会各看到一份不同的前缀。
+    await expect(
+      runAdvisorStepConsult(fixture.runtime, state, "turn_input"),
+    ).rejects.toThrow("disk unavailable");
+    expect(turnRequestState.entries).toHaveLength(0);
     expect(fixture.addEntries).not.toHaveBeenCalled();
   });
 

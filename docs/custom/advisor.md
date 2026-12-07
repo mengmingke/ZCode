@@ -31,17 +31,17 @@
 
 ### 3.1 触发与计次
 
-| 层     | 时点                                                    | 挂点                                        | 效力                                                                               |
-| ------ | ------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
-| 步级   | 每次正常新请求前（周期 + 上一步有实质文本结论）         | `turn-loop.ts` :208 与 :209 之间            | 建议进入本次请求上下文                                                             |
-| 工具级 | 高危工具执行前                                          | PreToolUse 内部钩子（`call-runner.ts:375`） | 高危可 deny 硬拦，其余只附建议                                                     |
-| 方案批准 | ExitPlanMode 调用前（批准框弹出之前）                    | PreToolUse 内部钩子（`call-runner.ts:375`，先于 `:450` 权限批准流） | reject→deny 硬拦且携带 `permissionDecisionReasonSource: "plan_approval_feedback"`：批准框不出，驳回意见经 followUpUserInput→steer 成为真实 user message，模型**同轮修订重提**（2026-12-05 用户裁决）；重提=新签名去重按新方案重审，本轮承诺型预算耗尽后 fail-open 弹批准框；approve/advise→放行+建议回注 |
-| 子代理派发 | Agent 工具调用前                                          | PreToolUse 内部钩子（toolName=Agent）       | 深审派发范围/模型/任务匹配度；reject→deny 派发（模型自己干或改派），approve/advise→放行+建议回注 |
-| 完成声明 | TodoWrite 输入全 completed 前                             | PreToolUse 内部钩子（toolName=TodoWrite 且 todos 非空全 completed） | 深审完成声明对照用户真实需求；reject→deny 该次更新（完成声明不落账，模型继续干）；approve/advise→放行+建议回注 |
-| 无进展 | 跨签名连续失败达阈值（同签名连败层的互补层）              | PostToolUseFailure 内部钩子                 | 快判方向是否可行；只附建议（工具已失败，无从拦截） |
-| 回复前 | 模型不再调工具、准备结束本轮                            | Stop 内部钩子（`turn-stop.ts:214`）         | reject 与 advise 都 block + 非空 reason 续跑（advise 不 block 就永远到不了主模型） |
-| 连败   | 同一签名**连续**失败达阈值（同签名成功即清零）          | PostToolUseFailure + PostToolUse 内部钩子   | 附建议                                                                             |
-| 主动   | 主模型对方案/审核点没把握时自报（关键路径由主模型识别） | `ConsultAdvisor` 工具（§3.7）               | 判定+建议作为工具结果返回主模型                                                    |
+| 层         | 时点                                                    | 挂点                                                                | 效力                                                                                                                                                                                                                                                                                                     |
+| ---------- | ------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 步级       | 每次正常新请求前（周期 + 上一步有实质文本结论）         | `turn-loop.ts` :208 与 :209 之间                                    | 建议进入本次请求上下文并落历史（2026-12-07 起，见 §7）                                                                                                                                                                                                                                                   |
+| 工具级     | 高危工具执行前                                          | PreToolUse 内部钩子（`call-runner.ts:375`）                         | 高危可 deny 硬拦，其余只附建议                                                                                                                                                                                                                                                                           |
+| 方案批准   | ExitPlanMode 调用前（批准框弹出之前）                   | PreToolUse 内部钩子（`call-runner.ts:375`，先于 `:450` 权限批准流） | reject→deny 硬拦且携带 `permissionDecisionReasonSource: "plan_approval_feedback"`：批准框不出，驳回意见经 followUpUserInput→steer 成为真实 user message，模型**同轮修订重提**（2026-12-05 用户裁决）；重提=新签名去重按新方案重审，本轮承诺型预算耗尽后 fail-open 弹批准框；approve/advise→放行+建议回注 |
+| 子代理派发 | Agent 工具调用前                                        | PreToolUse 内部钩子（toolName=Agent）                               | 深审派发范围/模型/任务匹配度；reject→deny 派发（模型自己干或改派），approve/advise→放行+建议回注                                                                                                                                                                                                         |
+| 完成声明   | TodoWrite 输入全 completed 前                           | PreToolUse 内部钩子（toolName=TodoWrite 且 todos 非空全 completed） | 深审完成声明对照用户真实需求；reject→deny 该次更新（完成声明不落账，模型继续干）；approve/advise→放行+建议回注                                                                                                                                                                                           |
+| 无进展     | 跨签名连续失败达阈值（同签名连败层的互补层）            | PostToolUseFailure 内部钩子                                         | 快判方向是否可行；只附建议（工具已失败，无从拦截）                                                                                                                                                                                                                                                       |
+| 回复前     | 模型不再调工具、准备结束本轮                            | Stop 内部钩子（`turn-stop.ts:214`）                                 | reject 与 advise 都 block + 非空 reason 续跑（advise 不 block 就永远到不了主模型）                                                                                                                                                                                                                       |
+| 连败       | 同一签名**连续**失败达阈值（同签名成功即清零）          | PostToolUseFailure + PostToolUse 内部钩子                           | 附建议                                                                                                                                                                                                                                                                                                   |
+| 主动       | 主模型对方案/审核点没把握时自报（关键路径由主模型识别） | `ConsultAdvisor` 工具（§3.7）                                       | 判定+建议作为工具结果返回主模型                                                                                                                                                                                                                                                                          |
 
 - 周期间隔按 **model step**（`state.modelStepCount`）计算，不按工具调用数；每轮预算单独按顾问请求计数。
 - 阶段结论的判定：权威历史里最后一条 assistant 消息的可见文本，去空白后 ≥ `ADVISOR_CONCLUSION_MIN_CHARS`（200 字符）即算；思维链不算，附件条跳过，工具调用不影响判定。周期优先于阶段结论；第 0 步没有「上一步」，两个条件都不成立。
@@ -51,7 +51,7 @@
 
 ### 3.2 防高频治理（全部规则前置，零 token）
 
-按顺序过，任一不过即跳过：记数 + 记 info 日志（`advisor.consult.skipped`），**不发顾问事件**（2026-12-05 用户裁决：skipped 事件曾全量进弹框刷屏，跳过只留日志定位）。
+按顺序过，任一不过即跳过：记数 + 记 info 日志（`advisor.consult.skipped`），**不发顾问事件**（2026-12-05 用户裁决：skipped 事件曾全量进弹框刷屏，跳过只留日志定位）。**例外（2026-12-06 用户裁决）**：主模型主动请教（`trigger=active`）被跳过时发一条 `state:"skipped"` 事件留可见记录（面板显示「已跳过」+ 原因）；自动把关的跳过仍只记日志。主动请教**不豁免**任何闸门。
 
 1. 谓词命中（见上）。
 2. 签名去重：`toolName + stableJson(input)`，口径照 `model-anomaly.ts:111-115`；同一签名**已判过**（拿到可解析判定）不再问——失败的咨询没有判过，不登记签名，同一签名可以重试。方案批准层的签名含 plan 全文：改一版计划=新签名可重审；同一份方案原样重提=跳过咨询但批准框照常弹（fail-open）。无进展层用独立命名空间 `stuck:<signature>`（咨询尝试后清零计数）。
@@ -63,9 +63,9 @@
 
 ### 3.3 两档响应
 
-| 档   | 用于             | 推理档                   | 输出上限    | 输出形态            |
-| ---- | ---------------- | ------------------------ | ----------- | ------------------- |
-| 快判 | 步级周期、工具级、无进展 | low（或 catalog 最低档） | 2048 token  | 判定 + 一句理由     |
+| 档   | 用于                                                   | 推理档                   | 输出上限    | 输出形态            |
+| ---- | ------------------------------------------------------ | ------------------------ | ----------- | ------------------- |
+| 快判 | 步级周期、工具级、无进展                               | low（或 catalog 最低档） | 2048 token  | 判定 + 一句理由     |
 | 深审 | 回复前、连败、主动请教、方案批准、子代理派发、完成声明 | max（或 catalog 最高档） | 16384 token | 三段式建议，≤300 词 |
 
 - 顾问系统提示词**只有一份且会话内字节不变**；档位与输出形态指令放在**每次咨询的尾部 prompt**。
@@ -80,7 +80,7 @@
 - 顾问超时、报错、模型不可用、超窗、超媒体预算：一律 **fail-open**，返回空输出放行，记 warn，绝不拦住主任务，**绝不回退用主模型自审**。
 - **fail-open 的边界覆盖整条顾问链路**：模型解析、投影构造、七道闸、事件落库（`appendEvent` 会 rethrow）、用量记账、步级接缝自身的钩子注册与附件追加，任何一环抛错都只降级为 `unavailable` / `skipped` 并记 warn，绝不让异常冒到 `runRegularTurnLoop` 打断用户轮次。终态事件本身落库失败时只记 warn，不再重试。用量库**写入**失败由 `recordModelUsageFact` 自己吞掉并记 warn，判定照常产出（不因记账丢一份已到手的判定）；只有记账函数**自身**抛错才降级为 `unavailable`。
 - **主模型身份未知即跳过**（`main-model-unknown`）：钩子输入里没有模型字段，钩子层读步级接缝同步的 `currentMainModel` 镜像，镜像缺失时回退会话选择；两者都拿不到就跳过，绝不因为「没法比较」而放行同模型自审。
-- **格式纠正**：2026-12-05 实机的 GLM-5.4 快判正常结束（`finishReason=stop`），但返回非空正文、没有可解析的 `verdict`。收到此类输出时，若本轮对应桶还有名额且原信号未中断，Advisor 用同一模型、历史投影和档位加一条格式提醒再问一次；不转发未通过解析的正文，不延长原时限。已解析（含可恢复的截断回复）、空回复、被截断且无判定、请求失败/超时/中断均不发起格式纠正。二次仍无判定则保持 `unparseable-response`，不回注、不硬拦。
+- **格式纠正**：2026-12-05 实机的 GLM-5.4 快判正常结束（`finishReason=stop`），但返回非空正文、没有可解析的 `verdict`。收到此类输出时，若本轮对应桶还有名额且原信号未中断，Advisor 用同一模型、历史投影和档位加一条格式提醒再问一次；不转发未通过解析的正文，不延长原时限。已解析（含可恢复的截断回复）、空回复、被截断且无判定、请求失败/超时/中断均不发起格式纠正。二次仍无判定则保持 `unparseable-response`，不回注、不硬拦。无工具请求若返回工具调用（含仅 `finishReason=tool-calls`），即使正文有判定也不采信、不执行；与上述纠正共用一次额度和原时限。最后一次仍请求工具则记 `unexpected-tool-calls`。
 - 失败的咨询**不登记去重签名**（它没有判过，同一签名可以在后续触发时重试），但已尝试发出的请求仍计入当轮预算。一次咨询无论是否纠正，只发一个 `consulting` 和一个终态、共用租约和 `consultId`。
 - 连败计数按签名在**同签名成功后清零**（PostToolUse 钩子），保证「连续失败」与提示词里的 `in a row` 一致。
 - 档位时限与运行时关闭、触发方取消信号合并；首次请求和格式纠正共享同一个截止时间。默认快判 60s、深审 120s。
@@ -109,7 +109,13 @@
 被动四层（步级/工具级/回复前/连败）靠外部启发式猜"关键路径"，抓不准"主模型对某方案没把握"。真正知道不确定点的是主模型自己，故补**主动请教**：
 
 - 工具 `ConsultAdvisor`：主模型在对方案/审核点没把握时主动调用，input `{ question }`（写明具体不确定点）。内部走 `runAdvisorConsult(tier=deep, trigger=active)`，判定+建议+思考作为**工具结果**返回主模型（主模型可见，区别于被动回注的 model-only 附件）。
-- **主模型指引**写在工具 description（随工具曝光进入主模型上下文，照 MiniMax `<advisor>` 块思路）：关键决策/不确定方案/高风险改动前调用；建议与自身证据冲突时**不许静默转向**，写明冲突再问一次；确认 on track 时不必调用。
+- **主模型指引两通道**（2026-12-06 升格，用户裁决；此前仅工具 description，装机以来主模型 0 次自发调用——工具描述是被动信息，模型不"想起"就不读，MiniMax 路线的 system 块才是激活通道）：
+  - **system 指引段（激活通道）**：顾问启用时在主模型 system 的 **stable body 末尾**注入 `# Advisor consultation` 段（`custom/advisor/system-guidance.ts` → `builder.addSection`，source=`advisor_guidance`，cacheHint=`stable`）。门 = `readAdvisorSettingsSync()?.enabled` 且**按 runtime 快照一次**（WeakMap）：stable 段在主链路缓存断点内，会话中途开关顾问不得改写本会话 system 字节，开关自**下一个 runtime（新会话）**生效——与 ConsultAdvisor 工具注册门（创建期同步读）口径一致。注入面与工具注册面**不重合处**：subagentContext 子代理的工具注册不按 taskType 过滤（已注册，实际曝光未逐核）但**无指引段**——createContextBuilderFromSnapshot 的 subagent 分支提前返回 SubagentContextBuilder，其 build() 重写后不走 customSections，指引结构性注入不进去（有工具无指引属既有缺口，本批不改工具注册面）；workflow actor 与主 runtime 同走主分支、**同样注入**。
+  - 工具 description（详细通道）：完整何时调/怎么用建议/冲突不静默转向的说明，保持现状。
+  - 指引口径（2026-12-06 用户裁决，取代「真的不确定」这种主观判断）：**满足其一就在推荐或实施前调用一次**——①已核对可得证据后仍有两个会导致不同实现的技术选择，且选错会造成数据丢失、重复副作用或明显返工；②即将执行难以回滚或对外生效的动作（删除、迁移、发布、推送、改权限）且没有可复现的验证；③开始规划长任务、发现执行质量有下降风险（步骤多、面广、验证弱）时提前问，此时改计划代价最小。**不调用**：能本地查明的事实先查；缺用户偏好或产品决策问用户；常规步骤与已验证过的不重复问；同一决策除非有新证据否则不再问。`question` 写清要决定什么、哪两条证据冲突、选错的后果；建议是输入不是权威，冲突写明再问或说明理由，**不许静默转向**。
+  - **仅顾问开启时生效**：指引段与 `ConsultAdvisor` 工具注册都读 `readAdvisorSettingsSync()?.enabled`（指引按 runtime 快照，中途开关下一 runtime 生效；工具注册在 runtime 创建期读）。关闭或缺文件时两者都不存在，主会话不留痕迹。
+  - **被跳过要留记录**：主动请教被任何闸门或工具入口拦下（`advisor-disabled` / `empty-question` / `same-model` / `main-model-unknown` / `in-flight` / `turn-budget` / `projection-unchanged`）时发 `state:"skipped"` 事件，面板显示「已跳过」+ 原因；**不豁免闸门**（2026-12-06 用户裁决）。
+  - **等待上限（2026-12-06 用户裁决「更久一些」）**：工具超时不再固定 120s，改为**每次调用按当前配置的深审超时 + 15s**（`resolveTimeoutBudgetMs`；配置每次咨询现读，改设置立即生效）。工具超时不早于顾问自身时限，超时以顾问事件（`timeout`）呈现而不是执行器硬杀；模型请求在准入闸门前排队的时间不计入。
 - 预算：计入**深审的每轮预算**（默认 10 次），防同轮反复咨询；超限或被其他闸门挡下时返回 skipped 说明而非报错。
 - 被动四层保留作兜底；active 与被动共用 in-flight 租约、投影与用量单列。
 - 触发枚举增 `active`（contracts / shared schema / reducer / UI triggerLabels 同步）。
@@ -132,7 +138,7 @@
 
 **建议回注路径**（三条，各有边界）
 
-- 步级：在接缝处 `appendTurnRequestEntries`，与官方附件同形态，本次请求即带上。
+- 步级：在接缝处走 `persistAnnouncements`（先落库为隐藏提醒，再提交进历史与本次请求），与工具级 Hook 上下文同一条通道；轮内与跨轮字节一致（2026-12-07 修订，原因见 §7）。
 - 工具级 / Stop 级：钩子 `hookSpecificOutput.additionalContext` → `tool_hook_context` 附件（model-only，用户不可见）。
 - **不用 `steerTurn(delivery:"guide")`**：它被消费后持久为 user role 消息，会把顾问建议显示成用户说的话，归属错误；且依赖 active + steerable turn。
 - 用户可见性一律由顾问自己的持久化事件承担，不依赖上述附件。
@@ -143,7 +149,9 @@
 
 1. 模型：`createRuntimeModel(runtime, { selection, requestDependencies })`（`runtime-model.ts:24-54`）。selection 必须是完整三元组且 `reasoningLevel ∈ optionSpecs.reasoningLevel.values`，Factory 不静默补档。**zhipu-account 的 off-peak/highspeed 必须透传 `requestDependencies.requestAuth.source`**（`provider-registry-model-runtime.ts:83-93`），否则 runner 抛 `ModelRequestAuthMissing`。每次 attempt 前刷新鉴权头，照 verifier :330-334。
 2. system：仿 `buildTitleMessages`（`title-generation-sidecar.ts:267-281`）自建裸 `ModelInputMessage`，**不用 ContextBuilder、不读 envInfo、不触发 `ensureContextInitialized`、不写回 config**。
-3. entries：`[固定 system] + [剥思维链的主历史] + [尾部咨询 prompt]`，经 `prepareRuntimeProviderRequest(..., tools: [], applyCacheControl: true, skipCacheWrite: true)`。
+3. entries：`[顾问唯一 system] + [不含主模型 system、剥思维链、按条定长压缩的主历史] + [尾部咨询 prompt]`；中途提醒仅作审阅材料，不提升为顾问的 system。经 `prepareRuntimeProviderRequest(..., tools: [], applyCacheControl: true, skipCacheWrite: true)`。
+   - **按条定长压缩（2026-12-06 用户裁决：上下文尽量简练，且保证 1+n 次咨询高命中）**：逐条独立截断，同一条历史永远得到同一结果——用户消息 6000 字符、assistant 可见文本 4000、工具结果 800、工具入参 400、提醒 600；超长工具入参换成 `{ truncatedInput }` 预览；同来源同内容的提醒只留第一次。**不做全局窗口或滚动摘要**：它们会随咨询次数改写前缀，缓存全断。
+   - **闸门仍按未压缩投影算**：`hash` 与 `tokens`（增量阈值、投影未变）取未压缩投影，触发频率不随压缩变化；`sentTokens`（压缩后）只用于按剩余窗口封顶顾问输出。
 4. `tools: []` 使 tool search mode 恒 off（`exposure.ts:72-124`），tool-search 公告被整条跳过（`history.ts:149,172`），MCP 状态不影响 entries。
 5. `maxOutputTokens` 为正整数且 ≤ `optionSpecs.maxOutputTokens.max`；按剩余窗口封顶用 `resolveModelStepMaxOutputTokens`。
 6. 顾问思考取 `result.reasoning`（可能 undefined），**不依赖 ModelComplete 事件**（它只记 text）。
@@ -165,6 +173,8 @@
 - 新状态键走现有 `state.updated` op：**不新增量 op、不需要能力位与旧端折叠**，旧端自动剥未知键。
 - 状态键必进冷快照。
 - **呈现形态（2026-12-05 修订）：底部常驻胶囊 + 点击弹层**，复用官方 `ComposerStatusRow` / `StatusCapsule`（`packages/ui/src/v4/ConversationStatusPanel.tsx`），与待办/文件变更/活动胶囊同一行、同一套展开互斥与宽度折叠。胶囊文案 = 模块标题 + 最新态 + 咨询计数；弹层内容 = 最近一次咨询详情 + 历史列表。**不再用内联可展开状态行**——旧形态展开后占据会话内容区上半边，遮挡主会话（用户实机反馈）。
+- **记录与阅读顺序**：「最新咨询」单独成卡；下方「最近咨询」每条各有边框和间距，按最后更新的 `sequence` 从新到旧列出最多五条，不重复最新一次。最新详情直接可读；历史条目默认只显示摘要。两者的「顾问思考」均默认收起，只有存在正文时才显示展开按钮，展开一条不会影响其他记录。
+- **浏览器验收**：准备至少三条咨询，核对最新卡和历史顺序；展开一条历史，建议可读但思考仍收起；用键盘展开、收起其思考，确认最新卡不受影响。新咨询取代最新卡时，思考仍默认收起。运行 `node --test custom/tests/browser/advisor-card.mjs` 重放交互（Windows 使用 Edge，其他系统使用 Playwright Chromium；也可用 `CHROMIUM_PATH` 指向已安装的 Chromium 系浏览器）。
 - **咨询中动效**：`consulting` 时胶囊图标和展开弹层的最新态图标都持续旋转；开启系统「减少动态效果」时两处都静止，状态文案仍可见。进入终态后两处都停止旋转。浏览器验收：在咨询中打开弹层，验证两处图标都在转；切换 `prefers-reduced-motion` 或将咨询更新为终态，验证两处动效都停止。
 
 ### 5.4 用量查询
@@ -187,7 +197,7 @@
              → 冻结模型快照 → 剥思维链投影 → 只读请求 → 分次记 usage(advisor)
              → 正常完成但正文无判定？同一租约/时限/历史，本桶本轮有剩余才纠正一次
              → 最终判定或失败 → 发 AdvisorConsult 终态
-             → 有建议时 appendTurnRequestEntries(建议)
+             → 有建议时 persistAnnouncements(建议)：落库 → 进历史 → 进本次请求
     → requestEntries 快照 → prepareRuntimeProviderRequest → 主模型请求
 
 工具级（高危）
@@ -209,7 +219,10 @@
 
 - **禁止调用 `rebuildContextPrefix`**：它写回 contextBuilder、latestContextBuildResult 与 `messageHistory.replaceMessages`（`context-refresh.ts:62/78/95/96`），用顾问模型调它会污染主会话前缀、打断主模型缓存。
 - 前缀字节稳定三段：固定 system（自建）+ 确定性剥离投影（历史只追加）+ 尾部 prompt（`skipCacheWrite: true`，prompt 不进缓存）。
+- **压缩不破坏 1+n 命中（2026-12-06）**：压缩是逐条纯函数（§5.1 第 3 条），前缀只追加；断点仍锚在稳定前缀最后一条，只有新增条目与提问落在断点之后。**命中按档分链**：快判（effort low / 2048）与深审（effort high / 16384）各用一套缓存，跨档不共享，每档在会话内首次咨询是冷启动。实测见 §12.16。
 - **缓存断点锚到「最后一条工具全配对的稳定历史条目」，不是最后一条投影条目**（2026-12-05 快判恒 0% 根因修复）：快判在 PreToolUse 时刻当前批工具调用已入历史、结果未入，`dropUnresolvedToolCalls`（projection.ts）会剥掉/删掉该条，使**最后一条投影条目易变**——同一条历史 assistant 在快判被剥、深审（结果已到）保留。旧逻辑 `skipCacheWrite` 把唯一断点放「倒数第二条非 system」=最后投影条目（provider-request-messages.ts `finalizeLatestNonSystemMessageCacheControl`），缓存写下的前缀含易变字节，下次咨询前缀对不上 → 快判恒 0%（深审在 Stop 工具全配对、跨轮只追加，故命中 73–78%）。修法：`buildAdvisorProjection` 暴露 `cacheAnchorEntry`＝**首条含未配对工具调用之前的最后一条投影条目**（无未配对时＝最后条目）；请求侧把断点放它上面，待结果尾部 + prompt 不进缓存。深审（Stop/连败时刻）anchor＝最后条目，行为同旧；**方案批准层虽是 deep 档，但 PreToolUse 时刻 ExitPlanMode 调用未配对，anchor 同快判＝稳定前缀最后条目**（代码按配对状态 tier-agnostic 处理，无需改）。
+- **system 指引段与主链路缓存**（§3.7）：`advisor_guidance` 段落进 stable body 末尾（缓存断点内），装上新段首次请求该段全价一次，此后会话内字节稳定；**中途开关顾问不改本会话 system 字节**（runtime 快照门），开关自下一 runtime 生效。
+- **步级建议必须落历史（2026-12-07）**：曾用 `appendTurnRequestEntries` 只进轮内请求列表（`turnRequestState.entries`，`turn.ts:904` 轮首从历史借一次）。轮内后续请求都带着它、前缀稳定；下一轮首请求从历史重建、建议消失，前缀从它的位置起对不上——缓存只命中到注入点，之后整段全价。改走官方 `persistAnnouncements`（先落库再提交进历史与本次请求）后历史只追加；顾问只读历史，投影同样只在尾部增长，不拖累顾问侧缓存。落库失败时既不进请求也不进历史（接缝 try/catch 记 warn），live 与冷恢复不会各看到一份前缀。实测见 §12.18。
 - **断点锚定是共享 helper 的附加可选参数**（`cacheControlAnchorEntry`，按 `originEntries` 引用匹配定位消息）：主模型不传 → 默认行为逐字节不变；**不得全局改共享断点逻辑**（会动主模型缓存）。
 - 确定性前提：顾问模型与其 capabilities 会话内不变、`toolSearch.mode` 固定、`tools` 恒 `[]`、历史只追加。换顾问模型即换字节。
 - 跳过媒体预算阶段（它会按总字节从新到旧保留、丢早期媒体，`media-budget.ts:93-135`）；超窗/超媒体 fail-open。
@@ -217,10 +230,12 @@
 
 ## 8. 接缝清单（实现时逐条登记到 CUSTOM.md §12）
 
-**触发侧（2 条）**
+**触发侧（2 条）+ 指引侧（2 条，2026-12-06 新增）**
 
-1. `core/src/runtime/helpers/runtime-tools.ts:110-168`：注册顾问内部钩子（PreToolUse / Stop / PostToolUse / PostToolUseFailure 四个），照 `session-mailbox.ts:18-64` 形态。**注意 :131-133 无 mailbox port 时提前返回，顾问启用时必须自己保证 runner 存在。**
+1. `core/src/runtime/helpers/runtime-tools.ts:110-168`：注册顾问内部钩子（PreToolUse / Stop / PostToolUse / PostToolUseFailure 四个）与 ConsultAdvisor 工具注册门（:116-118，enabled 即注册）。**注意 :131-133 无 mailbox port 时提前返回，顾问启用时必须自己保证 runner 存在。**
 2. `core/src/runtime/methods/turn-loop.ts` :208 与 :209 之间：步级咨询，整段包 `try/catch`（顾问绝不拦住主任务）。
+3. `core/src/context/types.ts`：`ContextSource` union 追加 `"advisor_guidance"` 一项。
+4. `core/src/runtime/methods/context.ts`：`createContextBuilderFromSnapshot` 主分支返回前调用 `applyAdvisorSystemGuidance(this, builder)`（import 一行 + 调用一行；subagent 分支提前返回不经过）。
 
 **用量侧（2–3 条）** 3. `adapters/.../repositories/usage.ts`：新查询 + `queryTaskUsage` 排除 advisor。4. `contracts/src/interfaces/session-store.port.ts` + `sqlite-session-store.ts`：端口与委托。5. `shared/src/zcode-protocol/index.ts:2109-2122` + `server-operations.ts:3366-3402` + UI 读取点：单列展示（若 v1 只在状态行展示可省）。
 
@@ -234,25 +249,27 @@
 
 可执行入口：core 回归放 `core/tests/*.test.ts`，跑 `pnpm --filter @zcode/core test`；自定义检查放 `custom/tests/`（node:test + assert/strict + tsx）；运行时场景照 `bootstrap/tests/cli-session-control/runtime-fixture.ts:23-55`（mkdtemp + 真实 SqliteSessionStore + stub modelExecutor + `ZCODE_STORAGE_DIR` 隔离 + eventSink 收事件）。
 
-| #   | 场景               | 断言                                                                                                                                                                                               |
-| --- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| C1  | 默认关闭           | 不注册钩子、不发事件、不产生 advisor 用量行；官方测试全绿                                                                                                                                          |
-| C2  | 周期触发           | 每 N 个 model step 咨询一次；恢复/重试路径不重复咨询、不重复附件                                                                                                                                   |
-| C3  | 高危硬拦           | Bash（high/system）前 reject → 工具被拦、模型收到理由；Edit（medium）不硬拦                                                                                                                        |
-| C4  | 回复前驳回         | block + 非空 reason → 同轮续跑；空 reason 不续跑；续跑不超过 3 次                                                                                                                                  |
-| C5  | 预算与去重         | 七道闸逐条生效；预算耗尽静默跳过并记 skipped                                                                                                                                                       |
-| C6  | fail-open          | 顾问超时/报错/超窗 → 主任务照常完成，记 unavailable/skipped，不回退主模型；事件落库失败、投影构造抛错、记账函数自身抛错、接缝自身抛错同样只降级不打断主任务；用量库写入失败只记 warn，判定照常保留 |
-| C7  | 用量单列           | 咨询后 model_usage 有 advisor 行；`queryTaskUsage` totalTokens 与咨询前一致；应用级总量含 advisor                                                                                                  |
-| C8  | 缓存验收           | 顾问第 2 次咨询起 `cache_read_input_tokens > 0` 且占比上升；主模型 `main_turn` 命中率开顾问前后不降                                                                                                |
-| C9  | 投影确定性         | 无新历史时两次投影哈希相同；autoCompact 后允许冷一次                                                                                                                                               |
-| C10 | 两链路一致         | desktop-continuous 与 web-remote-replayable 终态逐字节一致；冷恢复重放不抬 revision；**runtime 重启后状态行继续更新**（序号取事件日志序号，不随 runtime 重置）                                     |
-| C11 | 配置即时生效与降级 | 改文件下一次咨询即生效；文件缺失/损坏 → 默认关闭；**设置页开关能开启顾问，已开启时保存其它项不会把它关掉**                                                                                         |
-| C12 | 显式选模型         | 顾问模型解析成功且鉴权透传；解析失败 → unavailable，不影响主任务                                                                                                                                   |
-| C13 | 主模型未知         | 钩子层拿不到主模型（镜像与会话选择都缺）→ skip(main-model-unknown)，绝不同模型自审                                                                                                                 |
-| C14 | 连败口径           | 同签名成功后计数清零；提示词里的 "in a row" 与实际计数一致                                                                                                                                         |
-| C15 | 判定格式纠正       | 正常结束但返回纯文本时，在原时限与同桶当轮预算内只补问一次；两次请求分别计数、入账，只发布一条咨询终态。纠正后仍无判定、预算不足或中断时不触发硬拦；换轮不消耗下一轮名额。 |
-| C16 | 长会话只按轮限频   | 在同一个 runtime 中多轮咨询，超过旧会话上限仍成功。任一桶当轮用尽只限制该桶，失败的请求也计入次数；下一轮重新按设定上限准入。 |
-| C17 | 设置页与旧文件     | 缺配置显示内置预设，缺配置或关闭时不发请求。桌面设置页仅显示每轮次数，保存只传每轮字段；旧文件可读且不改写，保存后只移除退役字段并保留现有预算与开关。 |
+| #   | 场景               | 断言                                                                                                                                                                                                                                            |
+| --- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | 默认关闭           | 不注册钩子、不发事件、不产生 advisor 用量行；官方测试全绿                                                                                                                                                                                       |
+| C2  | 周期触发           | 每 N 个 model step 咨询一次；恢复/重试路径不重复咨询、不重复附件                                                                                                                                                                                |
+| C3  | 高危硬拦           | Bash（high/system）前 reject → 工具被拦、模型收到理由；Edit（medium）不硬拦                                                                                                                                                                     |
+| C4  | 回复前驳回         | block + 非空 reason → 同轮续跑；空 reason 不续跑；续跑不超过 3 次                                                                                                                                                                               |
+| C5  | 预算与去重         | 七道闸逐条生效；预算耗尽静默跳过并记 skipped                                                                                                                                                                                                    |
+| C6  | fail-open          | 顾问超时/报错/超窗 → 主任务照常完成，记 unavailable/skipped，不回退主模型；事件落库失败、投影构造抛错、记账函数自身抛错、接缝自身抛错同样只降级不打断主任务；用量库写入失败只记 warn，判定照常保留                                              |
+| C7  | 用量单列           | 咨询后 model_usage 有 advisor 行；`queryTaskUsage` totalTokens 与咨询前一致；应用级总量含 advisor                                                                                                                                               |
+| C8  | 缓存验收           | 顾问第 2 次咨询起 `cache_read_input_tokens > 0` 且占比上升；主模型 `main_turn` 命中率开顾问前后不降                                                                                                                                             |
+| C9  | 投影确定性         | 无新历史时两次投影哈希相同；autoCompact 后允许冷一次                                                                                                                                                                                            |
+| C10 | 两链路一致         | desktop-continuous 与 web-remote-replayable 终态逐字节一致；冷恢复重放不抬 revision；**runtime 重启后状态行继续更新**（序号取事件日志序号，不随 runtime 重置）                                                                                  |
+| C11 | 配置即时生效与降级 | 改文件下一次咨询即生效；文件缺失/损坏 → 默认关闭；**设置页开关能开启顾问，已开启时保存其它项不会把它关掉**                                                                                                                                      |
+| C12 | 显式选模型         | 顾问模型解析成功且鉴权透传；解析失败 → unavailable，不影响主任务                                                                                                                                                                                |
+| C13 | 主模型未知         | 钩子层拿不到主模型（镜像与会话选择都缺）→ skip(main-model-unknown)，绝不同模型自审                                                                                                                                                              |
+| C14 | 连败口径           | 同签名成功后计数清零；提示词里的 "in a row" 与实际计数一致                                                                                                                                                                                      |
+| C15 | 判定格式纠正       | 正常结束但返回纯文本时，在原时限与同桶当轮预算内只补问一次；两次请求分别计数、入账，只发布一条咨询终态。纠正后仍无判定、预算不足或中断时不触发硬拦；换轮不消耗下一轮名额。                                                                      |
+| C16 | 长会话只按轮限频   | 在同一个 runtime 中多轮咨询，超过旧会话上限仍成功。任一桶当轮用尽只限制该桶，失败的请求也计入次数；下一轮重新按设定上限准入。                                                                                                                   |
+| C17 | 设置页与旧文件     | 缺配置显示内置预设，缺配置或关闭时不发请求。桌面设置页仅显示每轮次数，保存只传每轮字段；旧文件可读且不改写，保存后只移除退役字段并保留现有预算与开关。                                                                                          |
+| C18 | 主动请教指引段     | 顾问启用时主模型 system 末尾出现 `# Advisor consultation` 段（stable body、带 cacheControl），会话内字节不变（中途开关不改）；关闭或缺文件不注入；subagentContext 子代理不含该段。实机观察项：主模型开始自发调用 ConsultAdvisor（触发率另记）。 |
+| C19 | 步级建议落历史     | 注入后历史与本次请求含同一条目并已落库；落库失败时既不进请求也不进历史；跨轮：带步级建议的轮次之后，下一轮首请求命中率回到无建议基线；顾问各次咨询命中率不低于改前（A/B 记录见 §12.18）                                                         |
 
 C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_usage where session_id = ? and query_source = 'main_turn'`；顾问侧按 `query_source='advisor'` 查。rollout `model-io-*.jsonl` 可作交叉验证。
 
@@ -474,13 +491,13 @@ C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_
 
 用户在评估会话中报告：当前会话深审「都失败了、提示不可用」。取证确认，第四轮修复：
 
-| 项   | 内容                                                                                                                                                                                                                                   |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 现象 | 装机版（a295a778 包，14:21 装）sess_78093a31 的 Stop 深审失败；早前 dev sess_a765b3bc 也有一次同型失败                                                                                                                                  |
-| 证据 | `hook.run.failed` `durationMs=60020 outcome=timed_out source=builtin.advisor.consult` → `advisor.consult.failed_open` `"Model request was cancelled"` skipReason=aborted；用户 advisor.json `timeoutMs.deep=120000`、`deepTier.reasoningLevel=max` |
+| 项   | 内容                                                                                                                                                                                                                                                                                                                                                |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 现象 | 装机版（a295a778 包，14:21 装）sess_78093a31 的 Stop 深审失败；早前 dev sess_a765b3bc 也有一次同型失败                                                                                                                                                                                                                                              |
+| 证据 | `hook.run.failed` `durationMs=60020 outcome=timed_out source=builtin.advisor.consult` → `advisor.consult.failed_open` `"Model request was cancelled"` skipReason=aborted；用户 advisor.json `timeoutMs.deep=120000`、`deepTier.reasoningLevel=max`                                                                                                  |
 | 根因 | 钩子运行器按注册对象**顶层** `timeoutMs` 计时（`runner.ts:422`，缺省 60s），`descriptor.timeoutMs` 是展示元数据不参与计时；顾问四注册只写了 descriptor（官方 session-mailbox 同样只写 descriptor）→ 四钩子全吃 60s 默认，深审（max+16k 帽）在长会话投影上必然超 60s 被杀。12.9 曾误判"描述符 120s>深审 90s 排序性修复"，有误，运行器不读 descriptor |
-| 修复 | 四个顾问注册加顶层 `timeoutMs: ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS = 1_800_000`（挂死看门狗；真实时限归 consult 自身档位超时）；新增回归守卫测试断言四注册顶层 timeoutMs > 60s                                                              |
-| 门禁 | core advisor 84 例全过（含新守卫）、根 typecheck 0、根 lint 0、core lint 0 错（14 条既有警告均在官方文件）、oxfmt 干净                                                                                                                          |
+| 修复 | 四个顾问注册加顶层 `timeoutMs: ADVISOR_HOOK_WATCHDOG_TIMEOUT_MS = 1_800_000`（挂死看门狗；真实时限归 consult 自身档位超时）；新增回归守卫测试断言四注册顶层 timeoutMs > 60s                                                                                                                                                                         |
+| 门禁 | core advisor 84 例全过（含新守卫）、根 typecheck 0、根 lint 0、core lint 0 错（14 条既有警告均在官方文件）、oxfmt 干净                                                                                                                                                                                                                              |
 
 **另**：同日 sess_83d4aa71/sess_219f3d95 的 `model-unavailable`（"Provider Registry 中不存在 Provider: account:…"）为 headless -p 已知限制，与本次无关。**仍未验证**：装机版端到端（需重新打包安装后观察）；`timeoutMs.deep=120s` + reasoning=max 的大投影深审能否 120s 内完成待装机观察，若仍超时可降深审档位到 high 或加大超时。
 
@@ -488,13 +505,13 @@ C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_
 
 用户提问后裁决：ExitPlanMode 批准框弹出**之前**做深审，reject→deny 硬拦，approve/advise→放行+建议回注（additionalContext）。接缝依据：PreToolUse 钩子先于权限批准流（`call-runner.ts:375` → `:450`），时序天然正确；原工具级谓词不命中 ExitPlanMode，此时刻此前无把关。**硬拦的真实轮次语义（2026-12-05 独立审查修正）**：hook deny 构造的 PermissionDenied 带 `source: "hook.PreToolUse"`、不带 `reasonSource: "plan_approval_feedback"`，落入 `withPlanExitDeniedTurnStop` 的 `stopTurnAfterResult` 分支（turn-control.ts:75-81）——批准框不出、**本轮结束**，驳回理由入历史+胶囊可见；模型同轮内不会自动改方案重提（那需要 hook deny 携带专用 reasonSource 走 followUpUserInput/steer，属官方接缝改动，未做），重提由用户输入驱动的新轮次发起。
 
-| 侧 | 改动 |
-| --- | --- |
-| contracts | `AdvisorConsultTrigger` +`"plan"`（session.events.ts:1094），verdict 注释更新 |
-| shared | `advisorConsultTriggerSchema` +`"plan"`（advisor-state.ts） |
-| ui | triggerLabels zh「方案批准」/ en「Plan exit」（messages.ts，Record 全键编译强制） |
-| core | `runPreToolUseAdvisor` 按 toolName 分流：`isPlanExit`→predicate 恒真、`tier: "deep"`、`trigger: "plan"`、专用问题词 `ADVISOR_PLAN_EXIT_QUESTION`（对照需求全审计划，要求给出具体缺口）；reject→deny 复用既有硬拦路径 |
-| 测试 | +3 例：reject→deny（断言 trigger=plan/tier=deep）、approve→放行+建议回注、同 plan 重提→duplicate-signature 跳过且批准框照常弹（fail-open） |
+| 侧        | 改动                                                                                                                                                                                                                 |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| contracts | `AdvisorConsultTrigger` +`"plan"`（session.events.ts:1094），verdict 注释更新                                                                                                                                        |
+| shared    | `advisorConsultTriggerSchema` +`"plan"`（advisor-state.ts）                                                                                                                                                          |
+| ui        | triggerLabels zh「方案批准」/ en「Plan exit」（messages.ts，Record 全键编译强制）                                                                                                                                    |
+| core      | `runPreToolUseAdvisor` 按 toolName 分流：`isPlanExit`→predicate 恒真、`tier: "deep"`、`trigger: "plan"`、专用问题词 `ADVISOR_PLAN_EXIT_QUESTION`（对照需求全审计划，要求给出具体缺口）；reject→deny 复用既有硬拦路径 |
+| 测试      | +3 例：reject→deny（断言 trigger=plan/tier=deep）、approve→放行+建议回注、同 plan 重提→duplicate-signature 跳过且批准框照常弹（fail-open）                                                                           |
 
 **防重复语义**：签名含 plan 全文——改一版计划=新签名可重审；同一份方案原样重提=跳过咨询但批准框照常弹。预算计入深审独立预算（默认 1/轮 6/会话；用户当前 2/12），预算耗尽 fail-open 放行。**延迟代价**：每次提交方案多等 ≤deep 超时（批准框在深审结束才弹）。**门禁**：core advisor 87 例（+3）全过、custom 顾问三件套 27/27（顺带修复 a295a778 漏改的既有失败：advisor-settings.test.mjs 两处 `gpt-4→invalid` 断言是 GLM 限制移除前的旧口径，改为 `modelId:""→invalid`）、根 typecheck 0、根 lint 0、core lint 0 错、oxfmt 干净、contracts 已重建。**独立审查（2026-12-05，general-purpose 子 Agent）**：approve-with-fixes——文本完整性/plan 分流/枚举三处一致/循环有界/旧断言修复全确认，门禁独立复跑一致；5 项修正已全部落（本节轮次语义重写、§3.2#6 深审档内部预算竞争记录、§7 plan 层 anchor 澄清、shared verdict 注释同步、行号 :448→:450）。
 
@@ -502,12 +519,12 @@ C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_
 
 独立审查暴露"hook deny→本轮终止"的真实语义后，用户裁决补官方接缝实现**顾问驳回→模型同轮按建议修订重提**：
 
-| 侧 | 改动 |
-| --- | --- |
-| contracts | `HookSpecificOutput`（类型+zod schema）PreToolUse 分支 +可选 `permissionDecisionReasonSource: string` |
-| core/hooks | `HookRunResult` +`hookPermissionDecisionReasonSource`；`applyHookSpecificOutput` 与结果归并两处透传 |
-| call-runner | deny 构造（:397-405）把该字段作为 `reasonSource` 注入 createPermissionErrorResult 的 context |
-| 顾问 hooks | plan reject 的 hookSpecificOutput 带上该字段；deny 理由加 `Advisor rejected the plan...` 前缀（steer 后成为 user-role 消息，前缀自解释归属） |
+| 侧          | 改动                                                                                                                                         |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| contracts   | `HookSpecificOutput`（类型+zod schema）PreToolUse 分支 +可选 `permissionDecisionReasonSource: string`                                        |
+| core/hooks  | `HookRunResult` +`hookPermissionDecisionReasonSource`；`applyHookSpecificOutput` 与结果归并两处透传                                          |
+| call-runner | deny 构造（:397-405）把该字段作为 `reasonSource` 注入 createPermissionErrorResult 的 context                                                 |
+| 顾问 hooks  | plan reject 的 hookSpecificOutput 带上该字段；deny 理由加 `Advisor rejected the plan...` 前缀（steer 后成为 user-role 消息，前缀自解释归属） |
 
 **复用的官方通道**：`readPlanExitDeniedFeedback`（turn-control.ts:84-98）只认 `reasonSource === "plan_approval_feedback"` → `followUpUserInput` → steer 成为真实 user message → 模型同轮修订重提。`createErrorResult` 对该 reasonSource 还会跳过展示摘要截断（errors.ts:29-38），长建议原文直达。**有界性**：重提=新签名重新深审，深审每轮预算（用户 2）耗尽后 fail-open 弹批准框；无字段的 hook deny 行为逐字节不变，未知 reasonSource 值不触发反馈分支。
 
@@ -519,12 +536,150 @@ C8 的 SQL：`select sum(cache_read_input_tokens), sum(input_tokens) from model_
 
 深审收尾轮（§12.12 后）独立审查点名四缺口，用户裁决后同日补齐：
 
-| 项 | 内容 |
-| --- | --- |
-| 三节点 | 子代理派发（toolName=Agent→深审，reject→deny 派发）；完成声明（toolName=TodoWrite 且 todos 非空全 completed→深审，reject→deny 更新）；无进展（PostToolUseFailure 跨签名连续失败 4 次→快判方向审阅，同签名连败层阈值 2 的互补层；任一成功或咨询尝试后清零，签名命名空间 `stuck:<sig>`） |
-| 承诺桶 | 派发每轮可多次且签名各异，与回复前共享深审桶会饿死 Stop 把关（审查确认）→ 独立预算 `commitmentTier`（默认 2/轮、8/会话），快判/深审/承诺三桶互不挤占；gates 预算闸与 consult 计数/回滚按触发分桶（`isAdvisorCommitmentTrigger`）；settings schema +设置页两个输入 |
-| 无进展豁免 | 快判档本受 min-new-tokens/冷却约束（生产 2000 token 会挡住小增量失败），与 E1 二次根因同类 → gates 豁免 stuck 触发（防重复靠计数清零 + stuck 签名） |
-| 触发枚举 | 10 值（+subagent/todo/stuck）；UI 标签 zh/en 编译强制 |
-| 测试 | +7：派发深审硬拦、完成声明硬拦、部分完成跳过、stuck 阈值与重置、承诺桶隔离（深审/快判计数全程 0）、生产闸下 stuck 仍触发、成功清零分支独立覆盖 |
+| 项         | 内容                                                                                                                                                                                                                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 三节点     | 子代理派发（toolName=Agent→深审，reject→deny 派发）；完成声明（toolName=TodoWrite 且 todos 非空全 completed→深审，reject→deny 更新）；无进展（PostToolUseFailure 跨签名连续失败 4 次→快判方向审阅，同签名连败层阈值 2 的互补层；任一成功或咨询尝试后清零，签名命名空间 `stuck:<sig>`） |
+| 承诺桶     | 派发每轮可多次且签名各异，与回复前共享深审桶会饿死 Stop 把关（审查确认）→ 独立预算 `commitmentTier`（默认 2/轮、8/会话），快判/深审/承诺三桶互不挤占；gates 预算闸与 consult 计数/回滚按触发分桶（`isAdvisorCommitmentTrigger`）；settings schema +设置页两个输入                      |
+| 无进展豁免 | 快判档本受 min-new-tokens/冷却约束（生产 2000 token 会挡住小增量失败），与 E1 二次根因同类 → gates 豁免 stuck 触发（防重复靠计数清零 + stuck 签名）                                                                                                                                    |
+| 触发枚举   | 10 值（+subagent/todo/stuck）；UI 标签 zh/en 编译强制                                                                                                                                                                                                                                  |
+| 测试       | +7：派发深审硬拦、完成声明硬拦、部分完成跳过、stuck 阈值与重置、承诺桶隔离（深审/快判计数全程 0）、生产闸下 stuck 仍触发、成功清零分支独立覆盖                                                                                                                                         |
 
 **门禁**：core advisor **96 例**全过、根 typecheck 0、根 lint 0、架构 0 违规、oxfmt 干净、contracts/shared 已重建。**快判限定方向扫描（同日追加，用户裁决）**：工具级快判问题词追加方向职责——对照本轮近期工作与用户需求，**偏轨才加一句短语，在轨不提轨迹**（用户裁决过 approve 判词全量注入，措辞必须避免在轨废话随频次膨胀）；步级周期已是整体审，本改动补的是两个检查点之间的空窗。机制零改动（投影已含全史，只改问题词）。**仍未验证**：装机版端到端（随下次打包）。
+
+### 12.14 主模型主动请教指引升格进 system（2026-12-06，用户裁决"方案 A"）
+
+**取证**：ConsultAdvisor 工具自 a295a778 注册曝光（装机版实发请求 tools 数组含它），但全历史 model-io 的 assistant toolCalls **0 次自发调用**；同期被动把关正常（单日 27 次）。根因：指引只写在工具 description（被动信息，模型不"想起"就不读），主模型 system 提示词对顾问零提及（当日会话 system 三块 8129 字符 `advisor` 匹配 0）。
+
+**改动（2026-12-06，工作区未提交未打包）**：
+| 项 | 内容 |
+| --- | --- |
+| 指引段 | `custom/advisor/system-guidance.ts` 新增：`applyAdvisorSystemGuidance(runtime, builder)` → `builder.addSection`（source=`advisor_guidance`、injectionTarget=`system`、cacheHint=`stable`），正文三句话与工具 description 同口径 |
+| 官方接缝 ×2 | `context/types.ts` ContextSource union +`"advisor_guidance"`；`context.ts` createContextBuilderFromSnapshot 主分支返回前调用（import+调用各一行） |
+| 门与快照 | `readAdvisorSettingsSync()?.enabled` + WeakMap 按 runtime 快照：中途开关不改本会话 system 字节（stable 段在缓存断点内），下一 runtime 生效；子代理不注入（subagent 分支提前返回） |
+| 缓存 | 段落进 stable body 末尾（断点内），装上首请求全价一次，此后会话内稳定；不触碰共享断点逻辑 |
+| 测试 | `tests/advisor-system-guidance.test.ts`：启用注入且落带 cacheControl 的 stable 消息（非 "\n\n" 前缀 dynamic 块）；缺文件/关态不注入；同 runtime 快照跨改文件稳定 + 换 runtime 重读；经 createContextBuilderFromSnapshot 断言 subagentContext 分支不注入，共 4 例 |
+
+**门禁（2026-12-06 实测，末次复跑 12:50）**：core 顾问套件 **112/112**（advisor-consult 78 + settings 10 + projection/conclusion + 指引 4：启用注入落 stable 带 cacheControl/关态缺文件不注入/runtime 快照稳定换 runtime 重读/subagentContext 分支不注入）、custom 顾问测试 **34/34**、根 typecheck **0**、oxfmt 干净、`docs:stale-phrases` 干净；官方 core 全套 5850 过 / **76 败 = 本机 Windows 环境基线**（stash 本批 3 个 tracked 改动后对照复跑 context-builder/subagent-prompt-assembly/runtime-tool-loop 同样 10 败，失败均为路径分隔符与 memory 路径类，失败块 0 处提及本批文件；套件跑于 ZCODE_STORAGE_DIR 隔离下，advisor.json 缺席时指引 no-op）；仓库级 lint/架构检查的 540 errors / 8174 violations **全部来自 `dist.bak-20261206-120309` 备份树**（当天 12:03 出现的 dist 改名备份，非本批文件，未处置待用户裁决）；git diff --check 有一条 `docs/custom/product-name.md:118` EOF 空行属桌面品牌批次既有改动，未动。**仍未验证**：实发请求是否带指引段、ConsultAdvisor 是否开始被自发调用（留装机版真实使用观察）；主动请教与回复前深审共用每轮深审预算，是否挤占收尾把关待观察。
+
+### 12.15 顾问请求隔离主模型身份、工具调用不算判定（2026-12-06）
+
+**取证**：15:24 一次 trigger=active 的真实调用返回 `unparseable-response`。该顾问请求 body.system 同时含 `You are the Advisor:`、`You are ZCode`、`# Advisor consultation`；顾问以主会话口吻作答并请求 `TaskOutput` 两次（`finishReason=tool-calls`），无 verdict。路径：`buildAdvisorProjection` 原样保留主会话 system 条目；通用投影还会把提醒来源提升为中途 system（`provider-mid-conversation-system.ts`）；纠正闸只覆盖 `finishReason=stop` 的纯文本无判定，且旧逻辑在正文带 verdict 时会接受同时请求工具的回复。
+
+**改动**：
+| 项 | 内容 |
+| ---- | ---------------------------------------------------------------------------------------- |
+| 投影 | 跳过所有非附件 system 条目；提醒附件保留为材料 |
+| 发送 | `requestAdvisorText` 按正文只保留顾问自身 system，其余 system 降为 user |
+| 判定 | `toolCalls` 非空或 `finishReason=tool-calls` 一律不采信（即使正文有 verdict），不交给执行器 |
+| 纠正 | 与纯文本无判定共用一次纠正、原时限、原预算；纠正提示加 `Do not call tools` |
+| 原因码 | 新增 `unexpected-tool-calls`（纠正后仍请求工具） |
+
+**门禁**：core 顾问五文件 115/115（consult 81、projection 12、settings 10、conclusion 8、指引 4）、custom 顾问 21/21、根 typecheck 0、改动文件 oxlint 0；架构检查与改动前逐条一致（8174 条均来自 `dist.bak-20261206-120309` 备份树）。
+
+**实机复测（源码构建 core + CLI 的 headless 运行，未打包；安装版未动）**：
+
+- 全新会话、任务不提顾问：主请求含指引与 `ConsultAdvisor`；主模型直接作答未调用（1/1）；回复前把关触发顾问，顾问 system 仅自身身份、tools 0、返回合法 `advise`。
+- 强制主动调用、同一诊断问题：主模型调用 `ConsultAdvisor` → 顾问 system 仅自身身份、tools 0、无工具调用 → 返回针对问题的合法 `advise`（指出四类混杂并给出 2×2 对照），主模型原样转述。
+
+**历史口径**：12-05 00:00–12-06 14:00 结构化 `tool_usage` 中 `ConsultAdvisor` 0 次（14 会话 / 2192 主请求）；留存 model-io 已轮转，无法逐请求核对指引曝光，不能把 2192 当作「看过指引的分母」。主模型与顾问模型相同时主动调用返回 `same-model` 跳过且不发事件，界面看不到。
+
+### 12.16 顾问上下文逐条压缩与 1+n 命中（2026-12-06，用户裁决「尽量简练 + 高命中」）
+
+**改动**：`projection.ts` 逐条定长压缩（用户 6000 / 助手 4000 / 工具结果 800 / 工具入参 400 / 提醒 600 字符，保留首尾并标出丢弃量；超长入参换 `{ truncatedInput }`；同来源同内容的提醒只留第一次）；闸门 `hash` / `tokens` 仍取未压缩投影，`sentTokens` 只用于输出封顶；顾问 system 加一句「记录是压缩的」。规格见 §5.1 第 3 条、§7。
+
+**门禁**：core 顾问五文件 122/122（projection 19、consult 81、settings 10、conclusion 8、指引 4）、custom 顾问 21/21、根 typecheck 0、改动文件 oxlint 0。
+
+**实机（源码构建 core + CLI 的 headless 只读任务，未打包；安装版未动）**：
+
+| 轮次 | 档   | 输入   | 缓存读 | 命中 |
+| ---- | ---- | ------ | ------ | ---- |
+| 1    | 快判 | 6,083  | 1,636  | 27%  |
+| 2    | 快判 | 10,376 | 6,004  | 58%  |
+| 3    | 快判 | 14,711 | 10,296 | 70%  |
+| 4    | 快判 | 15,892 | 14,632 | 92%  |
+| 5    | 深审 | 16,982 | 1,636  | 10%  |
+
+- 第 5 次是本会话首次深审，冷启动；同档连续咨询逐次升温。
+- 压缩比：同一会话末次主请求历史 447,925 字符，顾问发送 45,825 字符（约 1/10）。
+- 前缀稳定：另一次运行里快判与深审两次请求前 30 条消息逐字节相同，只有缓存标记位置不同。
+- 跨档不共享：换档只读到本档较旧的一条缓存线；长会话历史数据同样是换档约 80%、同档连续 97–100%。
+
+**未做**：没有为跨档共享去对齐推理档或输出上限（会改变两档的成本与语义）；工具结果上限 800 字符是命中率与证据量的折中，可再收紧。
+
+### 12.17 主动请教指引改为可判定条件、跳过留可见记录（2026-12-06，用户裁决）
+
+**改动**：
+
+| 项       | 内容                                                                                                                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 指引     | `system-guidance.ts` 正文改为三条可判定条件（证据冲突且选错后果严重 / 难以回滚或对外生效的动作且缺可复现验证 / 规划长任务且执行质量有风险时提前问）+ 不调用清单 + 怎么问 + 意见非权威 |
+| 工具说明 | `consult-tool.ts` description 同口径                                                                                                                                                  |
+| 跳过可见 | `trigger=active` 被闸门或工具入口拦下时发 `state:"skipped"` 事件（`recordSkippedAdvisorConsult`）；自动把关仍只记日志；新增原因码 `advisor-disabled` / `empty-question`               |
+| 闸门     | 主动请教**不豁免**任何闸门（用户裁决）                                                                                                                                                |
+| 开启门   | 指引段与工具注册都只在 `enabled` 时存在（既有门，未改）                                                                                                                               |
+| 等待上限 | 工具超时由固定 120s 改为每次调用按现配置的深审超时 + 15s（用户裁决「更久一些」）                                                                                                      |
+
+**门禁**：core 顾问五文件 126/126（consult 85、projection 19、settings 10、conclusion 8、指引 4）、custom 顾问 21/21、根 typecheck 0、改动文件 oxlint 0。
+
+**实机（源码构建 core + CLI 的 headless；主模型是 cli-default 的 deepseek-flash，不是用户日常主模型）**：
+
+- 同一道两难题（与 §12.15 之前那次对照同一提示词）：旧措辞 0/1 → 新措辞 **1/1**。主模型写的 `question` 含决策、冲突证据、后果与自己的倾向；顾问深审返回合法 `advise`，正面指出最可能错在把「运行时持有」当成进程内状态。
+- 长任务规划场景：**0/1**（主模型改用 AskUserQuestion / Agent / Read，未主动请教）；自动把关照常 4 次。
+
+**未做**：没有用用户日常主模型复测（headless 无 `--model`）；被跳过的记录只带原因与档位，面板不显示时钟时间。
+
+### 12.18 步级建议落历史：修复跨轮掉缓存（2026-12-07，用户裁决「按建议改」）
+
+**现象与根因**：步级建议原用 `appendTurnRequestEntries` 只进轮内请求列表（`turnRequestState.entries`，`turn.ts:904` 轮首从历史借一次），不写历史。轮内后续请求都带着它、前缀稳定；下一轮首请求从历史重建、建议消失，前缀从它的位置起对不上——缓存只命中到注入点，之后整段全价。
+
+**生产取证（只读，用量库 + 留存 model-io）**：
+
+- 上线后「上一轮带步级建议」的轮首请求 13 例加权命中 83.1%、6 例低于 80%；对照（无步级建议）58 例 97.8%、1 例低于 80%。13 例里 11 例的未命中量约等于建议注入后新增的上下文、缓存读约等于注入时的上下文（2 例 qwen4-max 未出现）。这是与机制吻合的相关性，样本小且混有四种主模型，不当作因果证明。
+- 桌面会话 sess_e6a6bd58（主 GLM-5.4）直接复现：下一轮首请求输入 213,062、缓存读 136,064、未命中 76,998（上一条正常请求未命中 444），第二条请求恢复 97.4%。缓存读与第二次注入那条请求的输入（136,129）只差 65 token，即建议附件本身。按 Coding Plan 系数（未命中 4.6、缓存 1.1）多花约 27 积分，约为上一轮总花费（约 734 积分）的 3.7%。第一次注入未造成断点，原因未查清。
+- 日均主命中率上线前后持平（12-01~04 为 97.4–98.5%，12-05~07 为 96.8–97.7%）：按 token 算占比小（两天约 47 万未命中 token，占主输入 0.08%），按积分看被影响的轮次约 +4%，且随轮长增长。
+
+**修复**：`step.ts` 改走官方 `persistAnnouncements`（先落库为隐藏提醒，再 `commitTurnRequestEntries` 进历史与本次请求），与工具级 Hook 上下文、Stop 续跑理由同一条通道；不新增官方接缝。落库失败时既不进请求也不进历史，由接缝的 try/catch 记 warn。
+
+**对顾问侧缓存**：顾问只读历史、不读轮内请求列表；建议在注入时追加到历史末尾，之后字节不变，前缀只在尾部增长。现状类比：工具级判词与 Stop 建议本就落历史，桌面会话 14 次咨询从第 2 次起顾问请求里都带着它们，快判热身后 9 次命中 81.9–95.2%（中位 87.6%）。
+
+**A/B（源码构建 CLI 的 headless；主模型 deepseek-flash、顾问 MiniMax-M4；临时目录只读任务；第 1、2 轮各读 12 个文件触发第 10 步的周期快判，第 4 轮不到 10 步不触发；轮间隔 20–40 秒）**：
+
+| 轮首请求 | 上一轮有步级建议 | 对照臂（未改构建）未命中（命中） | 修复臂未命中（命中） |
+| -------- | ---------------- | -------------------------------- | -------------------- |
+| 第 2 轮  | 有               | 4,112（93.0%）                   | 309（99.5%）         |
+| 第 3 轮  | 有               | 3,025（95.8%）                   | 205（99.7%）         |
+| 第 4 轮  | 无               | 154（99.8%）                     | 173（99.8%）         |
+| 第 5 轮  | 无               | 232（99.7%）                     | 153（99.8%）         |
+
+- 对照臂 sess_3fb83521 的两次轮首，缓存读分别停在 54,656 与 69,632，即上一轮注入建议时的上下文位置。
+- 修复臂 sess_5992b91d：库里新增 2 条隐藏提醒记录（`synthetic`、`visibility: model-only`），对照臂 0 条；model-io 里第 1 轮注入的建议附件在后续各轮首请求中仍在消息下标 32，第 2 轮注入的在 63，前缀跨轮不变。
+
+顾问侧逐序对比（命中）：
+
+| 序  | 档   | 对照臂 | 修复臂 |
+| --- | ---- | ------ | ------ |
+| 1   | 快判 | 4.5%   | 26.4%  |
+| 2   | 快判 | 47.1%  | 47.6%  |
+| 3   | 深审 | 3.9%   | 22.1%  |
+| 4   | 深审 | 51.7%  | 51.8%  |
+| 5   | 深审 | 95.6%  | 96.2%  |
+| 6   | 深审 | 98.7%  | 98.6%  |
+| 7   | 深审 | 99.1%  | 98.1%  |
+
+修复臂前几次更高，原因未核实（两臂内容相同、修复臂后跑，可能与顾问服务端缓存有关，未验证）；第 6、7 次低 0.1 和 1.0 个百分点，两臂历史并不逐字相同，属逐条差异。结论：顾问侧没有骤降。对照臂的 model-io 日志在取数时已不在 `rollout/` 目录（原因未核实），「未落历史」只有库里 0 条隐藏提醒记录这一条证据。
+
+**门禁（2026-12-07）**：
+
+| 命令                                                                                              | 结果                                                                                                                            |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm --filter @zcode/core exec vitest run tests/advisor-*.test.ts`（`ZCODE_STORAGE_DIR` 隔离）   | 5 文件 127 例通过；原「不写历史」一例改为「历史与请求同一条并已落库」，新增「落库失败不留半条」                                 |
+| 官方轮询相关（`runtime-tool-loop` 与 turn-loop / turn-stop / context-refresh / tool-result 过滤） | `runtime-tool-loop.test.ts` 178 过 / 4 败，4 败与 Windows 既有基线同名（路径分隔符与 rewind 断言）；其余 4 文件通过             |
+| `custom/tests/advisor-*.test.mjs`                                                                 | 35 例通过                                                                                                                       |
+| `pnpm --filter @zcode/core typecheck`、`pnpm typecheck`                                           | 均 exit 0                                                                                                                       |
+| `pnpm --filter @zcode/core lint`                                                                  | 0 error / 8 条既有警告；改动的测试文件单独 oxlint 0/0                                                                           |
+| `pnpm lint`                                                                                       | **exit 1**：540 error / 67,663 warning，全部来自 17 棵 `dist.bak-20261206-120309` 备份树；排除备份树后 0 error / 537 条既有告警 |
+| `ARCHITECTURE_BASE=origin/main pnpm architecture:check -- --changed`                              | **exit 1**：8174 条，全部来自备份树，与改动前基线同数；无一条落在本次文件                                                       |
+| `pnpm exec oxfmt --check docs/custom/advisor.md`、`pnpm docs:stale-phrases:check`                 | 通过                                                                                                                            |
+| `node scripts/check-workspace-freshness.mjs`                                                      | **未通过（环境）**：`git fetch origin` 连不上 GitHub；本地相对 `origin/main` 跟踪引用领先 21 / 落后 0                           |
+
+**未做**：未提交、未打包，安装版仍是旧行为，下次打包后生效；A/B 的主模型是 headless 默认的 deepseek-flash，不是用户日常主模型，上下文只有 3–7 万 token，单次损失量级小，机制与桌面会话 GLM-5.4 的 77k 未命中一致。

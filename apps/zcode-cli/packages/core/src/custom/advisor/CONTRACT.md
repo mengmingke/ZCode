@@ -26,12 +26,13 @@
 
 派生（可重建，不是第二真相源）：
 
-- 顾问请求 entries = 固定 system + 剥思维链的主历史投影 + 尾部咨询 prompt
+- 顾问请求只有顾问自身的 system，不继承主模型身份与工具指引；保留用户、可见助手、工具结果和作为材料的提醒。顾问返回的工具调用不执行、不当成判定；原时限和预算内最多纠正一次，仍请求工具则返回 `unexpected-tool-calls`。
+- 顾问上下文按条定长压缩（用户 6000 / 助手 4000 / 工具结果 800 / 工具入参 400 / 提醒 600 字符，重复提醒只留第一次）：逐条纯函数保证前缀只追加，1+n 次咨询复用同一缓存前缀；触发闸门仍按未压缩投影的 `hash` 与 `tokens` 计算。
 - UI 六态状态行 = 顾问持久化事件的归约结果
 
 建议回注路径（三条，各有边界）：
 
-- 步级：`turn-loop.ts` 接缝处 `appendTurnRequestEntries`（本次请求即带上，不写历史）。
+- 步级：`turn-loop.ts` 接缝处 `persistAnnouncements`（先落库为隐藏提醒，再提交进历史与本次请求；只追加，轮内与跨轮字节一致。2026-12-07 起，原因见 spec §7）。
 - 工具级 / Stop 级 / 连败级：钩子 `hookSpecificOutput.additionalContext` → 官方链路落成 model-only 的 `tool_hook_context` 附件。
 - 不用 `steerTurn(delivery:"guide")`：它会把顾问建议显示成用户说的话，归属错误。
 
