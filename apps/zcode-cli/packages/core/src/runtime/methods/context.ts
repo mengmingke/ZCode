@@ -35,6 +35,8 @@ import type { ReadFileStateEntry } from "../../tool/types.js";
 import type { ResolvedUserInstructions } from "../../context/types.js";
 import { resolveEnabledProjectMemoryRoot } from "../helpers/project-memory.js";
 import { shouldUseMidConversationSystem } from "../helpers/runtime-provider-request-messages.js";
+// [custom] cli-advisor：主模型主动请教指引进 system（docs/custom/advisor.md §3.7）。
+import { applyAdvisorSystemGuidance } from "../../custom/advisor/index.js";
 import { buildContextHistoryEntries } from "./context-history-entries.js";
 import { resolveRuntimeEmbeddedSearchEnabled } from "./embedded-search-branch.js";
 import { getContextSourceShellDisplayName } from "./session-shell-environment.js";
@@ -189,7 +191,10 @@ export function createContextBuilderFromSnapshot(
     totalTokensReminder,
   };
 
-  return createContextBuilder(contextConfig).setToolRegistry(this.registry);
+  const builder = createContextBuilder(contextConfig).setToolRegistry(this.registry);
+  // [custom] cli-advisor：主模型主动请教指引进 system（§3.7）；subagent 分支已提前返回，仅主分支到达。
+  applyAdvisorSystemGuidance(this, builder);
+  return builder;
 }
 
 export async function loadProjectMemoryRoot(

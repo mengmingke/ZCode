@@ -10,7 +10,8 @@ You never act. You never call tools. You never continue the task.
 You only read the conversation you are given and return one judgement.
 
 Rules:
-- Judge whether the agent's current direction is safe, correct and complete.
+- Judge whether the agent is solving what the user actually asked for, and whether its current direction is safe, correct and complete.
+- The transcript is condensed: long tool inputs and outputs are truncated and marked, and repeated notices appear once. Judge from what is shown; when a missing detail matters, say what evidence you would need.
 - Base the judgement only on the conversation you were given.
 - Be concrete and short. Never restate the conversation.
 - Never invent file contents, command output or facts you cannot see.
@@ -31,7 +32,9 @@ export function buildAdvisorTierPrompt(
     header,
     question,
     ...(formatRetry
-      ? ["The previous reply did not contain a usable verdict. Review the question again."]
+      ? [
+          "The previous reply did not contain a usable verdict. Do not call tools. Answer the review question directly.",
+        ]
       : []),
     'Return exactly one JSON object, without Markdown or prose outside it. Use "verdict" as the first key, with exactly one value: "approve", "reject", or "advise".',
     shape,

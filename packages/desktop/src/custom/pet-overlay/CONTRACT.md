@@ -10,7 +10,8 @@
 - 首启部署 fox 素材按 manifest 版本标记幂等。
 - renderer 与穿透/几何判定复用包内 dsh-pet CJS 模块（createRequire），不移植重写。
 - 不动 ZCode 进程级 GPU/DPI 开关；`scale=1`。
-- 显示范围（`appOnly`）由本模块独占：持久化在 `<pet-home>/zcode-pet-overlay.json`，切换即重建窗口；应用内模式下窗口是 ZCode 主窗口的附属窗、取消全局置顶、几何取主窗口内容区，并随主窗口移动 / 缩放 / 最小化 / 隐藏同步。
+- 显示位置（`appOnly`，设置页「显示位置：应用内 / 桌面」）由本模块独占：持久化在 `<pet-home>/zcode-pet-overlay.json`，切换即解绑旧应用窗口并重建窗口；应用内模式下窗口是 ZCode 应用窗口的附属窗、取消全局置顶、几何取该窗口内容区，并随其移动 / 缩放 / 最小化 / 隐藏同步。
+- 应用内模式依附的窗口由 `resolveAppWindows` 给候选、本模块 `pickAppWindow`（`app-window.ts`）挑选：排除已销毁窗口与自己的 overlay 窗，优先可见、未最小化、非模态者。建窗时只解析一次，同时用于父窗口与事件绑定。
 
 交集 hook 点：
 

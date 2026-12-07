@@ -2,10 +2,10 @@ import type { DesktopPetScope, DesktopPetUpdate } from "./contract.js";
 
 export const changePetSize: DesktopPetUpdate = { id: "main", changes: { size: 420 } };
 
-/** 宠物级：改名 + 开关碎碎念；`whisperPrompt: null` 清除实例级人设（回落条目级）。 */
-export const changePetPersona: DesktopPetUpdate = {
+/** 宠物级：改名（人设 `whisperPrompt` 与碎碎念开关 `whisperEnabled` 已不再暴露：桌宠没有 AI 对话能力）。 */
+export const changePetName: DesktopPetUpdate = {
   id: "glm-fox",
-  changes: { name: "小狐娘", whisperEnabled: true, whisperPrompt: null },
+  changes: { name: "小狐娘" },
 };
 
 /** 全局：物理与字体必须整段提交（host 整段校验）。 */

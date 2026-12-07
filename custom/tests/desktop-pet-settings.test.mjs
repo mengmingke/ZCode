@@ -50,9 +50,10 @@ test("桌宠配置按字段合并，保留同层宠物，写入鉴权且处理�
   await writeFile(runtimeFile, JSON.stringify({ port: server.address().port, token }));
   const initial = await bridge.read();
   assert.equal(initial.status, "ready");
-  // 人设现在是要暴露给表单的字段；仍未公开的字段（如 balanceEnabled）继续被剥掉。
-  assert.equal(initial.pets[0].whisperPrompt, "fixture");
-  assert.equal(initial.pets[0].whisperEnabled, false);
+  // 人设（whisperPrompt）与碎碎念开关（whisperEnabled）已不再暴露给表单；
+  // 仍未公开的字段（如 balanceEnabled）继续被剥掉。
+  assert.equal("whisperPrompt" in initial.pets[0], false);
+  assert.equal("whisperEnabled" in initial.pets[0], false);
   assert.equal("balanceEnabled" in initial.pets[0], false);
   // 全局字段缺失时按内置默认兜底，表单据此提交完整对象。
   assert.deepEqual(initial.globals, {
@@ -165,7 +166,7 @@ test("支持读取并更新外部角色配置（如 glm-fox），同时关闭余
   assert.equal(config.main.pets[0].display, "none");
 });
 
-test("宠物级新字段与全局字段一次写入；清空人设回落条目级", async (t) => {
+test("宠物级新字段与全局字段一次写入；人设与碎碎念开关不再可写且原值保留", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "zcode-pet-globals-"));
   t.after(() => rm(dir, { force: true, recursive: true }));
   const runtimeFile = join(dir, "standalone-runtime.json");
@@ -206,7 +207,7 @@ test("宠物级新字段与全局字段一次写入；清空人设回落条目�
   const bridge = createDesktopPetSettings(runtimeFile);
   const updated = await bridge.update({
     id: "main",
-    changes: { name: "小狐娘", whisperEnabled: false, whisperPrompt: null },
+    changes: { name: "小狐娘" },
     globals: {
       confineToScreen: true,
       physics: {
@@ -222,9 +223,9 @@ test("宠物级新字段与全局字段一次写入；清空人设回落条目�
   });
   assert.equal(updated.status, "ready");
   assert.equal(config.main.pets[0].name, "小狐娘");
-  assert.equal(config.main.pets[0].whisperEnabled, false);
-  // whisperPrompt: null = 清除实例级人设（回落条目级），不是写空串。
-  assert.equal("whisperPrompt" in config.main.pets[0], false);
+  // 人设与碎碎念开关不再由表单编辑：配置里已有的这两个字段按未公开字段原样保留。
+  assert.equal(config.main.pets[0].whisperPrompt, "fixture");
+  assert.equal(config.main.pets[0].whisperEnabled, true);
   assert.equal(config.main.confineToScreen, true);
   assert.deepEqual(config.main.physics, {
     gravity: 900,
@@ -240,7 +241,14 @@ test("宠物级新字段与全局字段一次写入；清空人设回落条目�
   // 回显：读回值带新全局字段与新宠物级字段。
   assert.equal(updated.globals.confineToScreen, true);
   assert.equal(updated.globals.font.family, "kaiti");
-  assert.equal(updated.pets[0].whisperEnabled, false);
+  assert.equal(updated.pets[0].name, "小狐娘");
+  // 人设与碎碎念开关已从协议移除：提交这两个字段直接被拒，不写半段。
+  assert.deepEqual(await bridge.update({ id: "main", changes: { whisperPrompt: "x" } }), {
+    status: "failed",
+  });
+  assert.deepEqual(await bridge.update({ id: "main", changes: { whisperEnabled: false } }), {
+    status: "failed",
+  });
   // 非法全局值（host 整段校验口径）直接拒绝，不写半段。
   assert.deepEqual(
     await bridge.update({

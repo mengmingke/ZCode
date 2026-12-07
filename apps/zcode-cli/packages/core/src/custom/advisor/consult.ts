@@ -140,11 +140,12 @@ export async function runAdvisorConsult(
       runtime,
       model,
       request.tier === "fast" ? settings.fastTier : settings.deepTier,
-      projection.tokens,
+      projection.sentTokens,
     );
     abortSignal = advisorAbortSignal(runtime, settings, request);
     let result: ModelTextResult;
     let verdict: ReturnType<typeof parseAdvisorVerdict>;
+    let unexpectedToolCalls: boolean;
     for (let attemptIndex = 0; ; attemptIndex += 1) {
       abortSignal.throwIfAborted();
       // 失败与格式纠正都计入当轮；换轮后的迟到咨询不能扣新一轮的名额。
@@ -178,28 +179,26 @@ export async function runAdvisorConsult(
       abortSignal.throwIfAborted();
       if (state.currentTurnId !== turnId)
         throw new DOMException("Advisor turn changed", "AbortError");
-      verdict = parseAdvisorVerdict(result.text);
-      // 正常结束的正文也可能没判定；本轮有余量才纠正一次，不猜结论、不重置时限、不重发正文。
-      if (
-        verdict ||
-        attemptIndex > 0 ||
-        result.finishReason !== "stop" ||
-        !result.text.trim() ||
-        state[budget.turnCount] >= budget.turnLimit
-      ) {
+      // 顾问没有工具；即使同时返回可解析正文，工具请求也不能当成判定或交给执行器。
+      unexpectedToolCalls =
+        result.finishReason === "tool-calls" || (result.toolCalls?.length ?? 0) > 0;
+      verdict = unexpectedToolCalls ? undefined : parseAdvisorVerdict(result.text);
+      const repairable =
+        unexpectedToolCalls || (result.finishReason === "stop" && result.text.trim() !== "");
+      if (verdict || !repairable || attemptIndex > 0 || state[budget.turnCount] >= budget.turnLimit)
         break;
-      }
     }
     if (!verdict) {
+      const skipReason = unexpectedToolCalls ? "unexpected-tool-calls" : "unparseable-response";
       await emitAdvisorEvent(runtime, {
         ...identity,
         state: "unavailable",
-        skipReason: "unparseable-response",
+        skipReason,
         durationMs: Date.now() - startedAt,
         usage,
         model: advisorModelIdentity(model),
       });
-      return { state: "unavailable", skipReason: "unparseable-response", usage };
+      return { state: "unavailable", skipReason, usage };
     }
     // 判定到手才登记去重签名：失败的咨询没有「判过」，同一签名可以重试。
     if (request.signature) state.judgedSignatures.add(request.signature);
@@ -294,14 +293,15 @@ export async function runAdvisorConsult(
 }
 
 /**
- * 跳过：只记 info 日志（落盘可定位），**不发顾问事件**。skipped 事件曾全量进弹框刷屏，
+ * 跳过：记 info 日志（落盘可定位），**不发顾问事件**。skipped 事件曾全量进弹框刷屏，
  * 用户裁决跳过只留日志（2026-12-05）。返回值仍带 skipped，调用方据此不注入建议。
+ * 例外（2026-12-06 用户裁决）：主模型主动请教被跳过要留可见记录，见 recordSkippedAdvisorConsult。
  */
-function skipAdvisorConsult(
+async function skipAdvisorConsult(
   runtime: AgentRuntimeInternal,
   identity: AdvisorEventIdentity,
   skipReason: AdvisorSkipReason,
-): AdvisorConsultOutcome {
+): Promise<AdvisorConsultOutcome> {
   runtime.logger?.info("Advisor consultation skipped", {
     event: "advisor.consult.skipped",
     module: "core.runtime",
@@ -310,7 +310,34 @@ function skipAdvisorConsult(
     tier: identity.tier,
     trigger: identity.trigger,
   });
+  if (identity.trigger === "active") {
+    await recordSkippedAdvisorConsult(runtime, identity, skipReason);
+  }
   return { state: "skipped", skipReason };
+}
+
+/**
+ * 主动请教被跳过时发一条 `state:"skipped"` 事件，面板显示「已跳过」+ 原因。
+ * 模型明确请教却被闸门静默拦下，用户在界面上看不到任何痕迹；自动把关的跳过仍只记日志。
+ * 事件落库失败只记 warn，绝不影响主任务。
+ */
+export async function recordSkippedAdvisorConsult(
+  runtime: AgentRuntimeInternal,
+  identity: AdvisorEventIdentity,
+  skipReason: AdvisorSkipReason,
+): Promise<void> {
+  try {
+    await emitAdvisorEvent(runtime, { ...identity, state: "skipped", skipReason });
+  } catch (error) {
+    runtime.logger?.warn("Advisor skip event could not be persisted", {
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "advisor.consult.skip_event_failed_open",
+      module: "core.runtime",
+      sessionId: identity.sessionId,
+      skipReason,
+      status: "failed",
+    });
+  }
 }
 
 /**
@@ -433,6 +460,13 @@ async function requestAdvisorText(
       input.model.generateText({
         abortSignal: input.abortSignal,
         ...prepared.request,
+        // 通用投影可能把历史提醒提升为中途 system；它们只是供顾问审阅的材料。
+        // 按正文认顾问自己的 system，不靠位置，避免提醒冒泡到它前面时角色被换掉。
+        messages: prepared.request.messages.map((message) =>
+          message.role === "system" && message.content !== ADVISOR_SYSTEM_PROMPT
+            ? { ...message, role: "user" }
+            : message,
+        ),
         options: { maxOutputTokens: input.maxOutputTokens },
       }),
   );

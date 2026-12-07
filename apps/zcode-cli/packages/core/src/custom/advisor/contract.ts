@@ -30,7 +30,11 @@ export type AdvisorSkipReason =
   | "request-failed"
   | "timeout"
   | "aborted"
-  | "unparseable-response";
+  | "unparseable-response"
+  | "unexpected-tool-calls"
+  /** 工具入口直接返回：顾问已关闭 / 问题为空。 */
+  | "advisor-disabled"
+  | "empty-question";
 
 /** 一次咨询的结果。fail-open 时只有 state 与 skipReason，绝不携带会拦住主任务的判定。 */
 export interface AdvisorConsultOutcome {

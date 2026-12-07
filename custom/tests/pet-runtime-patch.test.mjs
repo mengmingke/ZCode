@@ -5,6 +5,7 @@ import { test } from "node:test";
 import {
   patchCrossfadeBlend,
   patchSeamlessReplay,
+  patchTrimBuiltinMenu,
 } from "../../packages/desktop/scripts/prepare-pet-runtime.mjs";
 
 // 上游 dsh-pet 原始文件的构建缓存（prepare-pet-runtime.mjs 首次运行时 npm 安装）；没有就跳过。
@@ -102,6 +103,50 @@ test("pet-runtime 补丁能定位到 dsh-pet 0.3.8 原始文件，且重复打�
 
   assert.throws(() => patchSeamlessReplay(patchedSprite), /恰好出现一次/);
   assert.throws(() => patchCrossfadeBlend(patchedHtml), /恰好出现一次/);
+});
+
+test("内置菜单裁剪：隐藏「打开网站 / 查看余额 / 碎碎念 / 对话」与「显示位置」，并停用 Ctrl+点击快捷键", (t) => {
+  const sprite = pristine("sprite.js");
+  if (!sprite) return skip(t);
+
+  const patched = patchTrimBuiltinMenu(sprite);
+  // 菜单树按 action 过滤：四个入口不再进入右键菜单，「显示位置」子菜单（子项 set-display）一并去掉。
+  assert.ok(
+    patched.includes(
+      "!['open-site', 'show-balance', 'whisper', 'chat'].includes(node.action)",
+    ),
+    "菜单树应按 action 过滤四个入口",
+  );
+  assert.ok(patched.includes("child.action === 'set-display'"), "显示位置子菜单应被过滤");
+  assert.ok(patched.includes("{ label: '回到初始位置', action: 'home' }"), "其余工具项保留");
+  assert.ok(patched.includes("if (false && isOpenShortcut(e)) {"), "打开网站快捷键应停用");
+  // 整个文件仍可解析（只做语法检查，不执行）
+  new Function(patched);
+
+  // 按补丁里的过滤表达式实跑一遍：四个入口与显示位置被丢掉，动作树 / 更多 / 回到初始位置 / 重载配置保留。
+  const line = patched.split("\n").find((l) => l.includes(".filter((node) =>"));
+  const predicate = new Function(
+    `return ${line.slice(line.indexOf(".filter(") + ".filter(".length, line.lastIndexOf(");"))}`,
+  )();
+  const tools = [
+    { label: "打开网站", action: "open-site" },
+    { label: "查看余额", action: "show-balance" },
+    { label: "碎碎念", action: "whisper" },
+    { label: "对话", action: "chat" },
+    { label: "回到初始位置", action: "home" },
+    { label: "显示位置", children: [{ label: "仅桌面", action: "set-display", display: "desktop" }] },
+    { label: "重载配置", action: "reload" },
+    { label: "动作", children: [{ label: "待机呼吸", anim: "待机呼吸" }] },
+    { label: "更多", children: [{ label: "第三方", action: "third-party", owner: "o" }] },
+  ];
+  assert.deepEqual(
+    tools.filter(predicate).map((node) => node.label),
+    ["回到初始位置", "重载配置", "动作", "更多"],
+  );
+
+  // CRLF 检出同样能定位；重复打补丁报错而不是静默失效。
+  patchTrimBuiltinMenu(sprite.replace(/\n/g, "\r\n"));
+  assert.throws(() => patchTrimBuiltinMenu(patched), /恰好出现一次/);
 });
 
 test("switchTo：目标与前台视频同源时原地 seek 重播，不换缓冲、不走交叉淡化", (t) => {

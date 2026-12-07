@@ -124,7 +124,7 @@ async function run() {
       warn: console.warn,
       error: console.error,
     },
-    { resolveAppWindow: () => fakeAppWindow },
+    { resolveAppWindows: () => (fakeAppWindow ? [fakeAppWindow] : []) },
   );
   overlay.registerPetOverlayIpc(controller);
   await controller.start();
@@ -135,7 +135,7 @@ async function run() {
     "running",
     controller.isRunning(),
   );
-  // 窗口状态自检：应用内模式应满足「有 parent + 非全局置顶」，桌面模式相反。
+  // 窗口状态自检：应用内模式应满足「有 parent + 非全局置顶 + 可见」，桌面模式相反。
   const { BrowserWindow } = await import("electron");
   for (const win of BrowserWindow.getAllWindows()) {
     if (win === fakeAppWindow || win.isDestroyed()) continue;
@@ -143,6 +143,7 @@ async function run() {
       id: win.id,
       parentId: win.getParentWindow()?.id ?? null,
       alwaysOnTop: win.isAlwaysOnTop(),
+      visible: win.isVisible(),
       bounds: win.getContentBounds(),
       appContentBounds: fakeAppWindow?.getContentBounds() ?? null,
     });

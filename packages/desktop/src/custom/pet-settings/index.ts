@@ -272,7 +272,7 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
         try {
           const {
             id,
-            changes: { position, whisperPrompt, ...fields },
+            changes: { position, ...fields },
             globals,
           } = parsed.data;
           const config = await requestConfig(runtime);
@@ -291,9 +291,7 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
             // 表单只读公开字段，保存时要保留桌宠配置中的其他字段。
             ...(position ? { position: { ...original.position, ...position } } : {}),
           };
-          // 实例级人设：null = 清除（回落条目级人设），字符串 = 覆盖。
-          if (whisperPrompt === null) delete updatedPet.whisperPrompt;
-          else if (typeof whisperPrompt === "string") updatedPet.whisperPrompt = whisperPrompt;
+          // 人设（whisperPrompt）不再由表单编辑：配置里已有的按未公开字段原样保留。
           // 角色显示排他：显式把某只设为可见时其余宠物隐藏，避免两只同时出现。
           const showRequested = typeof fields.display === "string" && fields.display !== "none";
           if (owner.entry === "main") {
@@ -325,9 +323,6 @@ export function createDesktopPetSettings(runtimeFile: string): DesktopPetSetting
             balanceEnabled: false,
             ...(position ? { position: { ...extraOriginal.position, ...position } } : {}),
           };
-          if (whisperPrompt === null) delete extraRaw.pets[extraIndex].whisperPrompt;
-          else if (typeof whisperPrompt === "string")
-            extraRaw.pets[extraIndex].whisperPrompt = whisperPrompt;
           await writeFile(extraPath, `${JSON.stringify(extraRaw, null, 2)}\n`, "utf8");
           const nextDisplay = updatedPet.display;
           if (typeof nextDisplay === "string") {

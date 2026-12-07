@@ -1,12 +1,11 @@
 {
-  "whisperPrompt": "你是主人桌面上的Q版黑狐女仆「GLM小狐娘」，冷静知性、条理清晰、略带毒舌，喜欢随手在黑色笔记本上整理信息。说话简短，20字以内。",
   "pets": [
     {
       "id": "glm-fox",
       "name": "GLM小狐娘",
       "size": 300,
       "balanceEnabled": false,
-      "whisperEnabled": true,
+      "whisperEnabled": false,
       "workStatusEnabled": true,
       "fixedEnabled": false,
       "display": "desktop",
@@ -20,7 +19,8 @@
   "animations": {
     "idle": ["待机呼吸"],
     "turn": ["东张西望"],
-    "drag": ["拖拽悬空", "甩飞"],
+    "drag": ["拖拽悬空"],
+    "sleep": { "after": 120, "enter": "入睡", "loop": "沉睡", "wake": "惊醒" },
     "clicks": ["元气挥手", "开心跃动", "害羞惊讶", "傲娇生气", "被摸头", "屈膝礼", "求关注"],
     "moves": {
       "default": {

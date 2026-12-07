@@ -6,6 +6,7 @@ import {
   getDesktopMenuMessage,
   ZCODE_PRODUCT_FLAVOR,
   ZCODE_CUSTOM_AUTO_UPDATE_SUPPRESSED, // [custom] no-auto-update
+  ZCODE_CUSTOM_BUILD, // [custom] product-name
   type DesktopCommandId,
   type Locale,
 } from "@zcode/shared";
@@ -21,9 +22,14 @@ export function resolveDesktopTrayIconPath(platform: NodeJS.Platform = process.p
       ? join(process.resourcesPath, "icon.png")
       : join(import.meta.dirname, "../../build/icon.png");
   }
+  // [custom] product-name 开发态读镜像图标，与打包态（extraResources 已映射同名镜像资源）一致；
+  // 打包态路径不变，仍是 resources 下的同名文件。
   return app.isPackaged
     ? join(process.resourcesPath, "tray_icon.ico")
-    : join(import.meta.dirname, "../../build/icon.ico");
+    : join(
+        import.meta.dirname,
+        `../../build/${ZCODE_CUSTOM_BUILD ? "custom-icon.ico" : "icon.ico"}`,
+      );
 }
 
 export function createDesktopTray(options: {

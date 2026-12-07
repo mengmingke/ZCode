@@ -23,7 +23,7 @@ export interface AdvisorConsultCardRow {
 export interface AdvisorCardModel {
   /** 最近一次有更新的咨询（sequence 最大的那一条）。 */
   latest: AdvisorConsultCardRow;
-  /** 更早的咨询，时间正序（最新在末尾）。 */
+  /** 更早的咨询，按最后更新从新到旧。 */
   history: AdvisorConsultCardRow[];
   /** 状态键被截断过：更早的咨询已被丢弃。 */
   truncated: boolean;
@@ -38,17 +38,10 @@ export interface AdvisorCardModel {
  */
 export function buildAdvisorCardModel(state: AdvisorState | undefined): AdvisorCardModel | null {
   if (state === undefined) return null;
-  const consults = state.consults ?? [];
-  const first = consults[0];
-  if (first === undefined) return null;
-  let latest = first;
-  for (const entry of consults) {
-    if (entry.sequence > latest.sequence) latest = entry;
-  }
-  const history = consults
-    .filter((entry) => entry.consultId !== latest.consultId)
-    .slice(-ADVISOR_CARD_HISTORY_LIMIT)
-    .map(toCardRow);
+  // 快照的存放顺序不等于最后更新顺序；排序副本后再截取，避免漏掉迟到更新的咨询。
+  const [latest, ...earlier] = [...(state.consults ?? [])].sort((a, b) => b.sequence - a.sequence);
+  if (latest === undefined) return null;
+  const history = earlier.slice(0, ADVISOR_CARD_HISTORY_LIMIT).map(toCardRow);
   return { latest: toCardRow(latest), history, truncated: state.truncated === true };
 }
 

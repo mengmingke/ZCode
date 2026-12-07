@@ -26,6 +26,7 @@ import type { RegularTurnLoopState } from "../src/runtime/methods/turn-loop-stat
 import {
   advisorRuntimeState,
   buildAdvisorProjection,
+  createAdvisorConsultTool,
   parseAdvisorVerdict,
   readAdvisorSettings,
   registerAdvisorHooks,
@@ -583,6 +584,186 @@ describe("advisor consultation", () => {
       });
     },
   );
+
+  it("sends only the advisor identity as system and keeps history evidence", async () => {
+    const generateText = vi
+      .fn<(request: ModelRequest) => Promise<ModelResult>>()
+      .mockResolvedValue({
+        text: '{"verdict":"approve"}',
+        finishReason: "stop",
+        usage: emptyUsage(),
+      });
+    const fixture = createAdvisorFixture({
+      generateText,
+      entries: [
+        { message: { role: "system", content: "You are ZCode" } },
+        { message: { role: "system", content: "# Advisor consultation" } },
+        { message: { role: "user", content: "Compare both choices" } },
+        {
+          kind: "attachment",
+          metadata: { source: "tool_hook_context" },
+          content: "Evidence from review",
+        },
+        createRuntimeAssistantEntry("Both choices passed"),
+      ],
+    });
+    await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ trigger: "active", tier: "deep" }),
+    );
+    const [{ messages, tools }] = generateText.mock.calls[0]!;
+    expect(tools).toEqual([]);
+    expect(messages.filter((m) => m.role === "system").map((m) => m.content)).toEqual([
+      expect.stringContaining("You are the Advisor:"),
+    ]);
+    expect(JSON.stringify(messages)).not.toMatch(/You are ZCode|# Advisor consultation/);
+    expect(JSON.stringify(messages)).toContain("Evidence from review");
+    // 提醒来源会被通用投影提升为中途 system；顾问侧只能以材料身份出现。
+    expect(
+      messages.find(
+        (m) => typeof m.content === "string" && m.content.includes("Evidence from review"),
+      )?.role,
+    ).toBe("user");
+    expect(messages).toContainEqual(
+      expect.objectContaining({ role: "assistant", content: "Both choices passed" }),
+    );
+    expect(messages.at(-1)?.content).toContain("Should this proceed?");
+  });
+
+  it.each([true, false])(
+    "rejects unsolicited calls even alongside a verdict; repair succeeds: %s",
+    async (repairSucceeds) => {
+      const invalid = {
+        text: '{"verdict":"approve"}',
+        finishReason: "stop",
+        toolCalls: [{ id: "bad", name: "TaskOutput", input: {} }],
+        usage: emptyUsage(),
+      };
+      const generateText = vi
+        .fn<(request: ModelRequest) => Promise<ModelResult>>()
+        .mockResolvedValueOnce(invalid)
+        .mockResolvedValueOnce(
+          repairSucceeds
+            ? {
+                text: '{"verdict":"advise","change":"Compare matched cases"}',
+                finishReason: "stop",
+                usage: emptyUsage(),
+              }
+            : { text: "", finishReason: "tool-calls", usage: emptyUsage() },
+        );
+      const fixture = createAdvisorFixture({ generateText });
+      const outcome = await runAdvisorConsult(
+        fixture.runtime,
+        advisorSettings(),
+        baseRequest({ trigger: "active", tier: "deep" }),
+      );
+      expect(generateText).toHaveBeenCalledTimes(2);
+      expect(generateText.mock.calls[1]![0].messages.at(-1)?.content).toContain(
+        "Do not call tools",
+      );
+      expect(outcome).toMatchObject(
+        repairSucceeds
+          ? { verdict: "advise", adviceText: "Change: Compare matched cases" }
+          : { state: "unavailable", skipReason: "unexpected-tool-calls" },
+      );
+    },
+  );
+
+  it("records a visible skipped event for a gated active consult and stays silent for passive ones", async () => {
+    const active = createAdvisorFixture();
+    advisorRuntimeState(active.runtime).inFlight = true;
+
+    const activeOutcome = await runAdvisorConsult(
+      active.runtime,
+      advisorSettings(),
+      baseRequest({ trigger: "active", tier: "deep" }),
+    );
+
+    expect(activeOutcome).toMatchObject({ state: "skipped", skipReason: "in-flight" });
+    // 模型明确请教却被闸门拦下：面板要能看到「已跳过」+ 原因。
+    expect(advisorEvents(active.events).map((event) => event.payload)).toMatchObject([
+      { trigger: "active", tier: "deep", state: "skipped", skipReason: "in-flight" },
+    ]);
+
+    const passive = createAdvisorFixture();
+    advisorRuntimeState(passive.runtime).inFlight = true;
+
+    const passiveOutcome = await runAdvisorConsult(
+      passive.runtime,
+      advisorSettings(),
+      baseRequest(),
+    );
+
+    expect(passiveOutcome.skipReason).toBe("in-flight");
+    // 自动把关的跳过仍只记日志，不发事件（避免弹框刷屏）。
+    expect(advisorEvents(passive.events)).toHaveLength(0);
+  });
+
+  it("records a visible skipped event when the active consult hits the same model", async () => {
+    const fixture = createAdvisorFixture({
+      mainModel: { providerId: "zhipu", modelId: "glm-5.3" },
+    });
+
+    const outcome = await runAdvisorConsult(
+      fixture.runtime,
+      advisorSettings(),
+      baseRequest({ trigger: "active", tier: "deep" }),
+    );
+
+    expect(outcome.skipReason).toBe("same-model");
+    expect(lastPayload(fixture.events)).toMatchObject({
+      trigger: "active",
+      state: "skipped",
+      skipReason: "same-model",
+    });
+  });
+
+  it("waits longer than the deep deadline: the tool timeout follows the configured deep timeout", async () => {
+    await enableAdvisorStorage(advisorSettings({ timeoutMs: { fast: 60_000, deep: 240_000 } }));
+    const tool = createAdvisorConsultTool(createAdvisorFixture().runtime);
+
+    // 固定 120s 会早于深审自身时限把工具砍掉；现在按现配置解析，留 15s 让顾问自己报超时。
+    expect(tool.metadata.timeoutMs).toBe(255_000);
+    expect(tool.resolveTimeoutBudgetMs?.({}, undefined)).toBe(255_000);
+
+    await enableAdvisorStorage(advisorSettings({ timeoutMs: { fast: 60_000, deep: 600_000 } }));
+    expect(tool.resolveTimeoutBudgetMs?.({}, undefined)).toBe(615_000);
+  });
+
+  it("records a visible skipped event when the tool entry rejects the call", async () => {
+    const context = { toolCallId: "call-1", abortSignal: new AbortController().signal } as never;
+    await enableAdvisorStorage(advisorSettings({ enabled: false }));
+    const disabled = createAdvisorFixture();
+
+    const disabledResult = await createAdvisorConsultTool(disabled.runtime).handler(
+      { question: "Which owner?" },
+      context,
+    );
+
+    expect(disabledResult).toMatchObject({ state: "skipped", skipReason: "advisor-disabled" });
+    expect(lastPayload(disabled.events)).toMatchObject({
+      trigger: "active",
+      tier: "deep",
+      state: "skipped",
+      skipReason: "advisor-disabled",
+    });
+
+    await enableAdvisorStorage(advisorSettings());
+    const empty = createAdvisorFixture();
+
+    const emptyResult = await createAdvisorConsultTool(empty.runtime).handler(
+      { question: "   " },
+      context,
+    );
+
+    expect(emptyResult).toMatchObject({ state: "skipped", skipReason: "empty-question" });
+    expect(lastPayload(empty.events)).toMatchObject({
+      trigger: "active",
+      state: "skipped",
+      skipReason: "empty-question",
+    });
+  });
 
   it("does not spend a format repair beyond the turn budget", async () => {
     const fixture = createAdvisorFixture({

@@ -11,10 +11,11 @@ export interface PetOverlayLogger {
 
 export interface PetOverlayOptions {
   /**
-   * 解析 ZCode 应用主窗口（仅「在 ZCode 窗口内显示」模式用）。缺省 = 没有可用应用窗口，
-   * 该模式下不建窗，等窗口出现后由轮询重建。
+   * 给出 ZCode 应用窗口候选（「显示位置 = 应用内」用）。本模块自己排除 overlay 窗后再挑一个：
+   * 候选列表的顺序不保证（`getAllWindows()` 实测最新创建的在前），直接取第一个会把 overlay
+   * 自己当成应用窗口。缺省 = 没有可用应用窗口，该模式下不建窗，等窗口出现后由轮询重建。
    */
-  resolveAppWindow?: () => BrowserWindow | undefined;
+  resolveAppWindows?: () => BrowserWindow[];
 }
 
 export interface PetOverlayController {
@@ -24,7 +25,7 @@ export interface PetOverlayController {
   stop(): Promise<void>;
   /** 当前是否已就绪（host 可达且窗口已建）。 */
   isRunning(): boolean;
-  /** 当前显示范围：`appOnly` = true 时桌宠只在 ZCode 窗口内显示。 */
+  /** 当前显示范围：`appOnly` = true 时桌宠只在 ZCode 窗口内显示（设置页「显示位置 = 应用内」）。 */
   readScope(): DesktopPetScope;
   /** 切换显示范围：持久化到 pet-home 并立即重建 overlay 窗。 */
   updateScope(input: DesktopPetScope): DesktopPetScope;

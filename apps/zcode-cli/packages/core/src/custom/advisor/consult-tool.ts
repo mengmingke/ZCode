@@ -2,26 +2,42 @@
 // 被动四层靠外部启发式猜关键路径；真正知道"哪步没把握"的是主模型自己，故给它一个主动请教入口。
 import type { ToolEntry, ToolHandler } from "../../tool/types.js";
 import type { AgentRuntimeInternal } from "../../runtime/internal.js";
-import { readAdvisorSettings } from "./settings.js";
-import { runAdvisorConsult } from "./consult.js";
+import { readAdvisorSettings, readAdvisorSettingsSync } from "./settings.js";
+import { recordSkippedAdvisorConsult, runAdvisorConsult } from "./consult.js";
 import { advisorRuntimeState } from "./state.js";
 
 export const CONSULT_ADVISOR_TOOL_NAME = "ConsultAdvisor";
 
 const MAX_CONSULT_ADVISOR_MODEL_BYTES = 32_000;
 
+/** 主动请教的稳定身份：工具入口被拦下时也要用它发跳过事件。 */
+function activeIdentity(runtime: AgentRuntimeInternal) {
+  return {
+    consultId: `advisor_${crypto.randomUUID()}`,
+    sessionId: runtime.sessionId as never,
+    tier: "deep" as const,
+    trigger: "active" as const,
+  };
+}
+
 // 主模型指引随工具 description 曝光（照 MiniMax 注入主模型 <advisor> 块的思路）：
-// 何时调、如何对待建议、冲突不静默转向。
+// 何时调、怎么问、如何对待建议。与 system-guidance.ts 同口径。
 const CONSULT_ADVISOR_DESCRIPTION = [
-  "Ask the read-only advisor model for a second opinion when YOU are uncertain about a plan, design choice, or review point. You decide when a decision is critical; the advisor only reads the conversation and answers.",
+  "Ask the read-only advisor model for a second opinion. It only reads the conversation and answers; it never acts.",
   "",
-  "When to call:",
-  "- Before committing to a non-obvious plan, architecture choice, or risky change you are not confident about.",
-  "- At a review point where your own evidence is thin or conflicting.",
-  "- Do NOT call for routine steps you are confident about, or to re-confirm work already verified.",
+  "Call it once, before you recommend or implement, when any of these holds:",
+  "- You have checked the available evidence and two technical choices remain that lead to different implementations, and choosing wrong could cause data loss, duplicated side effects, or significant rework.",
+  "- You are about to take an action that is hard to reverse or takes effect outside this workspace (delete, migrate, publish, push, change permissions) and you have no reproducible check for it.",
+  "- You are planning a long task and see a risk that execution quality will drop (many steps, wide surface, weak verification); ask early, while the plan is still cheap to change.",
+  "",
+  "Do not call it:",
+  "- for a fact you can verify locally — verify it first;",
+  "- for a missing user preference or product decision — ask the user;",
+  "- for routine steps you are confident about, or to re-confirm work already verified;",
+  "- again about the same decision unless new evidence changed it. Its per-turn budget is shared with the pre-reply review.",
   "",
   "How to use the answer:",
-  "- Write your specific uncertainty in `question` (the advisor sees the conversation but not your private reasoning).",
+  "- In `question`, state what you are deciding, which evidence conflicts, and what goes wrong if you choose wrong. The advisor sees the conversation but not your private reasoning.",
   "- Treat the advice as input, not authority. If it conflicts with your own evidence, do NOT silently pivot: state the conflict and ask again or justify your choice.",
   "- The advisor never acts, never calls tools, and never continues your task; only you do.",
 ].join("\n");
@@ -44,6 +60,7 @@ function createHandler(runtime: AgentRuntimeInternal): ToolHandler {
     const question = typeof raw === "string" ? raw.trim() : "";
     const settings = await readAdvisorSettings();
     if (!settings?.enabled) {
+      await recordSkippedAdvisorConsult(runtime, activeIdentity(runtime), "advisor-disabled");
       return {
         state: "skipped",
         skipReason: "advisor-disabled",
@@ -51,6 +68,7 @@ function createHandler(runtime: AgentRuntimeInternal): ToolHandler {
       } satisfies ConsultAdvisorOutput;
     }
     if (question.length === 0) {
+      await recordSkippedAdvisorConsult(runtime, activeIdentity(runtime), "empty-question");
       return {
         state: "skipped",
         skipReason: "empty-question",
@@ -88,6 +106,17 @@ function formatConsultAdvisorModelContent(output: unknown): string {
   return parts.join("\n");
 }
 
+/** 读不到配置时的兜底等待上限（handler 随后会按 advisor-disabled 返回）。 */
+const ACTIVE_CONSULT_TIMEOUT_FALLBACK_MS = 120_000;
+/** 工具超时要比顾问自身时限宽一点：让超时以顾问事件呈现，而不是执行器硬杀。 */
+const ACTIVE_CONSULT_TIMEOUT_MARGIN_MS = 15_000;
+
+/** 主动请教的等待上限：按当前配置的深审超时解析（配置每次咨询现读，改设置立即生效）。 */
+function activeConsultTimeoutMs(): number {
+  const deep = readAdvisorSettingsSync()?.timeoutMs.deep;
+  return (deep ?? ACTIVE_CONSULT_TIMEOUT_FALLBACK_MS) + ACTIVE_CONSULT_TIMEOUT_MARGIN_MS;
+}
+
 /** 顾问启用时注册；handler 闭包持有 runtime，咨询走深审档并计入深审独立预算。 */
 export function createAdvisorConsultTool(runtime: AgentRuntimeInternal): ToolEntry {
   return {
@@ -98,12 +127,14 @@ export function createAdvisorConsultTool(runtime: AgentRuntimeInternal): ToolEnt
       readOnly: true,
       destructive: false,
       concurrentSafe: false,
-      timeoutMs: 120_000,
+      timeoutMs: activeConsultTimeoutMs(),
       maxOutputBytes: MAX_CONSULT_ADVISOR_MODEL_BYTES,
       sideEffectScope: "none",
       riskLevel: "low",
       needsApproval: false,
     },
+    // 固定 120s 会早于深审自身时限（默认 120s、用户可调）把工具砍掉；每次调用按现配置解析。
+    resolveTimeoutBudgetMs: () => activeConsultTimeoutMs(),
     handler: createHandler(runtime),
     formatModelContent: formatConsultAdvisorModelContent,
     inputSchema: {

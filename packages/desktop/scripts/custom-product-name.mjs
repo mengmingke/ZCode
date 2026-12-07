@@ -12,6 +12,32 @@ export const CUSTOM_PRODUCT_NAME = "贼Code";
  */
 export const CUSTOM_WINDOWS_EXECUTABLE_NAME = "ZCode";
 
+/**
+ * 自定义版在安装器层的独立身份。appId 保持官方值不变（它不参与数据目录），
+ * 这里只隔离「谁覆盖谁」的三条通道：安装信息键、卸载注册表键、快捷方式图标来源。
+ *
+ * 根因：官方模板的 UNINSTALL_REGISTRY_KEY / INSTALL_REGISTRY_KEY 都由 APP_GUID（源自 appId）
+ * 派生，快捷方式图标又直接指向 `$appExe` 索引 0。两版共用这些键时，后装的一方会覆写先装一方
+ * 的卸载项并让对方的 exe 参与旧版本清理，exe 一旦被删/被替换，指向它的 .lnk 就退回白色空白图标。
+ *
+ * 隔离后自定义版在「应用和功能」里是独立条目，与官方版并排共存、互不覆盖；
+ * 数据目录仍由 runtimeApplicationName 决定，两版继续共用同一份配置。
+ */
+export const CUSTOM_INSTALLER_IDENTITY = Object.freeze({
+  /** 自定义版安装信息键（electron-builder 默认 `Software\${APP_GUID}`）。 */
+  installRegistryKey: "Software\\ZCodeCustom",
+  /** 自定义版卸载注册表键（electron-builder 默认 `...\Uninstall\${UNINSTALL_APP_KEY}`）。 */
+  uninstallRegistryKey: "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZCodeCustom",
+  /**
+   * 自定义版 AppUserModelId。快捷方式（installer.nsh）与运行时（index.ts）必须用同一个值：
+   * 官方要求打包态 AUMID 与 NSIS 快捷方式一致，否则 Shell 把它们当成不同应用，任务栏图标回退。
+   * 与官方 `dev.zcode.app` 区分开，两版在任务栏/开始菜单各自独立，不再互相挤占图标。
+   */
+  appUserModelId: "dev.zcode.app.custom",
+  /** 随安装目录落盘的快捷方式图标文件名，由 custom-icon-assets.mjs 生成。 */
+  shortcutIconFileName: "custom-shortcut.ico",
+});
+
 const OFFICIAL_HTML_TITLE = "<title>ZCode</title>";
 
 /** 保留身份对象的其余字段，只替换显示名。 */

@@ -171,6 +171,7 @@ import {
 } from "./desktopApplicationMenu.js";
 import { applyAppIcon, guardWindowNavigation } from "./desktopWindowChrome.js";
 import { resolveWindowsAppUserModelIdForFlavor } from "../../scripts/desktop-product-identity.mjs";
+import { CUSTOM_INSTALLER_IDENTITY } from "../../scripts/custom-product-name.mjs"; // [custom] product-name
 import type { DesktopWindowSize } from "./desktopWindowSize.js";
 import { maybeWarnArchitectureMismatch } from "./desktopArchitectureGuard.js";
 import { maybeBlockStartupForForceUpdate } from "./forceUpdateGuard.js";
@@ -388,11 +389,14 @@ process.on("unhandledRejection", (reason) => {
   logger.error("unhandledRejection:", reason);
 });
 
+// [custom] product-name 开发态读镜像图标，与打包态（extraResources 已映射同名镜像资源）保持一致；
+// 打包态路径不变，仍是 resources 下的同名文件。
+const customWindowsIconFileName = ZCODE_CUSTOM_BUILD ? "custom-icon_windows.png" : "icon_windows.png";
 const iconPath =
   process.platform === "win32"
     ? app.isPackaged
       ? join(process.resourcesPath, "icon_windows.png")
-      : join(import.meta.dirname, "../../build/icon_windows.png")
+      : join(import.meta.dirname, `../../build/${customWindowsIconFileName}`)
     : app.isPackaged
       ? join(process.resourcesPath, "icon.png")
       : join(import.meta.dirname, "../../build/icon.png");
@@ -2353,8 +2357,9 @@ app.whenReady().then(async () => {
       initialRuntimeProcessEnvPreparation = null;
     }
     petOverlayController = createPetOverlay(logger, {
-      // 「仅在 ZCode 窗口内显示」用：取第一个应用窗口（不含 CUA 指示窗）。
-      resolveAppWindow: () => getApplicationWindowsExcludingCuaIndicator()[0],
+      // [custom] pet-overlay：「显示位置 = 应用内」用。给出全部应用窗口候选（不含 CUA 指示窗与更新窗口），
+      // 由 pet-overlay 自己排除 overlay 窗后挑一个——直接取第一个会拿到 overlay 自己。
+      resolveAppWindows: () => getMainApplicationWindows(),
     });
     registerPetOverlayIpc(petOverlayController);
     bindPetOverlayScope(petOverlayController); // [custom] pet-overlay：设置页显示范围命令转发
@@ -2486,8 +2491,14 @@ app.whenReady().then(async () => {
   if (process.platform === "win32") {
     // 打包态必须与 NSIS 快捷方式使用同一 AUMID，否则 Shell 把它们当成不同应用。
     // 使用构建期产品身份，不依赖用户机器环境；开发态继续保持独立身份。
+    // [custom] product-name 自定义构建用与 installer.nsh 一致的自定义 AUMID：
+    // 官方注释要求运行时与快捷方式 AUMID 相同，否则任务栏图标回退；
+    // 与官方 dev.zcode.app 区分后，两版在任务栏各自独立、互不挤占图标。
+    // 只改 AUMID：appId 与 runtimeApplicationName 保持官方值，数据目录继续共用。
     app.setAppUserModelId(
-      resolveWindowsAppUserModelIdForFlavor(ZCODE_PRODUCT_FLAVOR, { isPackaged: app.isPackaged }),
+      ZCODE_CUSTOM_BUILD
+        ? CUSTOM_INSTALLER_IDENTITY.appUserModelId
+        : resolveWindowsAppUserModelIdForFlavor(ZCODE_PRODUCT_FLAVOR, { isPackaged: app.isPackaged }),
     );
   }
 

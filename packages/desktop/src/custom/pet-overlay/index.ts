@@ -4,8 +4,9 @@ import { request as httpRequest } from "node:http";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { app, BrowserWindow, ipcMain, protocol, screen, shell } from "electron";
+import { app, BrowserWindow, ipcMain, protocol, screen } from "electron";
 import { desktopPetScopeSchema, type DesktopPetScope } from "@zcode/shared";
+import { pickAppWindow, type AppWindowState } from "./app-window.js";
 import type { PetOverlayController, PetOverlayLogger, PetOverlayOptions } from "./contract.js";
 import { PetOverlayChannels } from "./contract.js";
 import { buildFoxMainConfig } from "./fox-config.js";
@@ -97,14 +98,17 @@ function deployFox(runtimeDir: string, home: string, logger: PetOverlayLogger): 
   //   r8 部署滤镜重写：首帧归一化（按每条素材首个部署帧的角色框算缩放贴位，动作切换不再位置/大小跳变；
   //      跳类动作加「贴基线装画布」上限，头顶腾空余量不裁）+ 边缘 alpha 羽化（σ=0.9，去硬抠图贴纸感）；
   //      渲染端换片淡化 180ms→260ms（plus-lighter 无下陷保持不变）。
-  const deployRevision = `${version}:r8`;
+  //   r9 模板不再带人设（whisperPrompt）：桌宠没有 AI 对话能力，设置页也已移除该入口。
+  //   r10 模板关闭碎碎念（whisperEnabled: false）：同样因为没有模型，自动轮询只会失败；
+  //      设置页的碎碎念开关与右键「碎碎念」入口一并移除，重部署会按模板重置该字段。
+  const deployRevision = `${version}:r11`;
   if (existsSync(marker) && readFileSync(marker, "utf8").trim() === deployRevision) return;
 
   // fox 作为主角色：webm 落 main-animation/webm，配置落 main-config.jsonc（host 不拉 helper）。
   const webmTarget = join(petRoot, "main-animation", "webm");
   mkdirSync(webmTarget, { recursive: true });
   cpSync(join(foxDir, "webm"), webmTarget, { recursive: true });
-  // 必须部署完整模板（含 animations/whisperPrompt）：只写 pets 会让 host 回退蓝毛默认动画名，
+  // 必须部署完整模板（含 animations）：只写 pets 会让 host 回退蓝毛默认动画名，
   // 与 fox webm 文件名不符 → 素材 404 → 桌宠整窗透明、右键菜单变成蓝毛动作。
   const template = JSON.parse(readFileSync(join(foxDir, "config.template.json"), "utf8")) as Record<
     string,
@@ -233,10 +237,33 @@ export function createPetOverlay(
   let offBodyMs = 0;
   let lastBoundsKey = "";
 
+  const describeWindow = (target: BrowserWindow): AppWindowState =>
+    target.isDestroyed()
+      ? { id: target.id, destroyed: true, visible: false, minimized: false, modal: false }
+      : {
+          id: target.id,
+          destroyed: false,
+          visible: target.isVisible(),
+          minimized: target.isMinimized(),
+          modal: target.isModal(),
+        };
+
+  /**
+   * 解析「应用内」模式要依附的 ZCode 窗口。候选由 main 提供，本模块必须排除自己的 overlay 窗：
+   * `getAllWindows()` 实测最新创建的窗口在前，建窗后再解析一次会拿到 overlay 自己，
+   * 表现为父窗口正确但宠物永远不显示（见 app-window.ts）。
+   */
+  const resolveAppTarget = (): BrowserWindow | undefined => {
+    const candidates = options.resolveAppWindows?.() ?? [];
+    const ownId = win && !win.isDestroyed() ? win.id : undefined;
+    return pickAppWindow(candidates, describeWindow, ownId);
+  };
+
   /** 应用内模式的「屏幕」= ZCode 主窗口内容区；不可用时返回 undefined（回落显示器几何）。 */
   const appContentRect = (): Rect | undefined => {
     if (!appOnly) return undefined;
-    const target = options.resolveAppWindow?.();
+    // 几何跟随「已挂载的那个应用窗口」：它同时是 overlay 的父窗口，二者必须一致。
+    const target = appWindow && !appWindow.isDestroyed() ? appWindow : resolveAppTarget();
     if (!target || target.isDestroyed()) return undefined;
     const bounds = target.getContentBounds();
     if (bounds.width <= 0 || bounds.height <= 0) return undefined;
@@ -294,10 +321,9 @@ export function createPetOverlay(
     ipcMain.on("pet:input-regions", (event, input: typeof inputRegions) => {
       if (event.sender === win?.webContents) inputRegions = input ?? { dragging: false, rects: [] };
     });
-    ipcMain.on("pet:open-site", (_event, payload: { url?: string }) => {
-      if (typeof payload?.url === "string" && /^https?:\/\//.test(payload.url)) {
-        void shell.openExternal(payload.url);
-      }
+    ipcMain.on("pet:open-site", () => {
+      // 内置形态不提供「打开网站」：渲染端菜单项与 Ctrl/Cmd+左键快捷键已由 prepare-pet-runtime 的
+      // patchTrimBuiltinMenu 裁掉，这里再兜一层——上游升级后补丁定位不到也不会从桌宠里弹出外链。
     });
     // 单宠场景：跨窗碰撞 broker 无对象，空实现即可。
     ipcMain.on("pet:report-flight", () => {});
@@ -308,9 +334,8 @@ export function createPetOverlay(
     pointerTimer = setInterval(() => {
       if (appOnly) {
         // 应用窗口出现 / 更换 / 关闭：重建 overlay 窗以套用附属窗关系与窗口内几何。
-        const target = options.resolveAppWindow?.();
+        const nextId = resolveAppTarget()?.id;
         const currentId = appWindow && !appWindow.isDestroyed() ? appWindow.id : undefined;
-        const nextId = target && !target.isDestroyed() ? target.id : undefined;
         if (nextId !== currentId) {
           rebuildWindow();
           return;
@@ -406,9 +431,10 @@ export function createPetOverlay(
     appSyncTimer.unref?.();
   };
 
-  const attachAppWindow = (): void => {
+  /** 挂载应用内模式的依附窗口；只接收建窗时解析到的那个窗口，不再重新解析。 */
+  const attachAppWindow = (target: BrowserWindow | undefined): void => {
     if (appWindow && !appWindow.isDestroyed()) unbindAppWindowEvents(appWindow, scheduleAppSync);
-    appWindow = appOnly ? options.resolveAppWindow?.() : undefined;
+    appWindow = appOnly ? target : undefined;
     if (appWindow && !appWindow.isDestroyed()) bindAppWindowEvents(appWindow, scheduleAppSync);
   };
 
@@ -427,6 +453,8 @@ export function createPetOverlay(
 
   /** 重建 overlay 窗（显示范围切换 / 应用窗口更换时）：host 不动，只换窗口与几何。 */
   const rebuildWindow = (): void => {
+    // 先解绑旧窗口：建窗可能因「应用内模式暂无应用窗口」提前返回，不能留下旧绑定。
+    attachAppWindow(undefined);
     destroyWindow();
     if (!runtime || stopping) return;
     createWindow();
@@ -440,7 +468,7 @@ export function createPetOverlay(
   };
 
   const createWindow = (): void => {
-    const appTarget = appOnly ? options.resolveAppWindow?.() : undefined;
+    const appTarget = appOnly ? resolveAppTarget() : undefined;
     const inApp = !!appTarget && !appTarget.isDestroyed();
     if (appOnly && !inApp) {
       // 应用内模式但当前没有可用的 ZCode 窗口：不建窗，等窗口出现后由轮询重建。
@@ -510,7 +538,7 @@ export function createPetOverlay(
     win.on("closed", () => {
       win = undefined;
     });
-    attachAppWindow();
+    attachAppWindow(appTarget);
     if (!screenListenersBound) {
       screenListenersBound = true;
       screen.on("display-metrics-changed", pushDisplays);

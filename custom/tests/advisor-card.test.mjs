@@ -57,12 +57,15 @@ test("六态各有可辨识的呈现：胶囊标记、文案与图标色都不�
 });
 
 test("咨询中态的图标带旋转动画并尊重减弱动效偏好", () => {
-  const html = render({ advisor: advisorState([consult({ state: "consulting" })]), locale: "zh-CN" });
+  const html = render({
+    advisor: advisorState([consult({ state: "consulting" })]),
+    locale: "zh-CN",
+  });
   assert.match(html, /animate-spin/);
   assert.match(html, /motion-reduce:animate-none/);
 });
 
-test("弹层内容：建议正文、顾问思考、模型三元组、耗时与用量都在", () => {
+test("最新咨询的建议与用量直接可读，顾问思考默认折叠", () => {
   const html = renderDetails(
     advisorState([
       consult({
@@ -80,7 +83,8 @@ test("弹层内容：建议正文、顾问思考、模型三元组、耗时与�
   );
   const text = textOf(html);
   assert.ok(text.includes("先跑测试再改代码"), "缺少建议正文");
-  assert.ok(text.includes("改动触及核心路径"), "缺少顾问思考");
+  assert.ok(text.includes(messages.reasoningHeading), "缺少顾问思考入口");
+  assert.ok(!text.includes("改动触及核心路径"), "顾问思考不应默认展开");
   assert.ok(text.includes("zhipu/glm-5"), "缺少模型三元组");
   assert.ok(text.includes("1.2 s"), "缺少耗时");
   assert.ok(text.includes("输入100"), "缺少用量输入");
@@ -188,6 +192,41 @@ test("join 是纯函数：最新一条取 sequence 最大者，历史不含它",
   assert.equal(model.history.length, 1);
   assert.equal(model.history[0].consultId, "old");
   assert.equal(model.truncated, false);
+});
+
+test("乱序快照：最新咨询单列，最近咨询按最后更新从新到旧保留五条", () => {
+  const triggers = ["step", "tool", "stop", "failure", "plan", "subagent", "active"];
+  const state = advisorState(
+    [6, 2, 7, 1, 3, 5, 4].map((sequence) =>
+      consult({
+        consultId: `id-${sequence}`,
+        sequence,
+        trigger: triggers[sequence - 1],
+      }),
+    ),
+  );
+  const text = textOf(renderDetails(state));
+  const labels = [
+    messages.latestHeading,
+    messages.triggerLabels.active,
+    messages.historyHeading,
+    ...triggers
+      .slice(1, 6)
+      .reverse()
+      .map((trigger) => messages.triggerLabels[trigger]),
+  ];
+  let previous = -1;
+  for (const label of labels) {
+    const position = text.indexOf(label);
+    assert.ok(position > previous, `缺少或顺序错误：${label}`);
+    previous = position;
+  }
+  assert.ok(!text.includes(messages.triggerLabels.step), "超出五条的旧咨询不应挤掉较新记录");
+  assert.ok(!text.includes(messages.reasoningHeading), "无思考正文时不应显示入口");
+  assert.deepEqual(
+    state.consults.map((entry) => entry.sequence),
+    [6, 2, 7, 1, 3, 5, 4],
+  );
 });
 
 test("接缝在位：SessionPane 在官方胶囊行挂载顾问胶囊", () => {

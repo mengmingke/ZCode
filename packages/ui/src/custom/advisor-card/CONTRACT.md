@@ -9,6 +9,7 @@
 - **不占内容区**。胶囊在胶囊行、详情在弹层（官方 `StatusCapsule` 的 Popover），展开不遮挡主会话；不用内联可展开行（旧形态曾遮挡会话上半边，2026-12-05 修订）。
 - **默认无痕**。`advisor` 缺席（顾问默认关闭）或 `consults` 为空时组件渲染 `null`，主会话界面不留任何痕迹。
 - **纯派生**。展示数据由 `buildAdvisorCardModel` 从状态键派生（纯函数，不引入 React、不读时钟）；`sequence` 最大的条目是「最新」，因为条目里的 sequence 是该条目内容最后一次更新对应的事件序号。
+- **展示顺序与折叠**。最新咨询单独成卡；历史按 `sequence` 降序取五条，每条独立成卡。顾问思考默认收起，展开状态仅属于对应咨询，不写回快照。
 - **文案在模块内**。`messages.ts` 按当前语言取值，缺省回退英文；不写官方语言文件。
 
 与官方代码的交集：`packages/ui/src/v4/SessionPane.tsx` 在 `statusCapsules` 里挂载 `<AdvisorStatusCapsule advisor={snapshot?.advisor} locale={locale} />`（一处 import + 一处 JSX）；胶囊外壳复用 `packages/ui/src/v4/ConversationStatusPanel.tsx` 的 `StatusCapsule`（展开互斥、宽度折叠、弹层定位都由官方胶囊行承担）。

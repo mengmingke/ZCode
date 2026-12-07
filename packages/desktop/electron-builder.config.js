@@ -13,8 +13,10 @@ import { getBuildMetadata } from "./scripts/build-metadata.mjs";
 // [custom] product-name
 import {
   applyCustomProductName,
+  CUSTOM_INSTALLER_IDENTITY,
   CUSTOM_WINDOWS_EXECUTABLE_NAME,
 } from "./scripts/custom-product-name.mjs";
+import { CUSTOM_ICON_FILE_NAMES } from "./scripts/custom-icon-assets.mjs"; // [custom] product-name
 import { collectRuntimeModuleClosureEntries } from "./scripts/runtime-dependency-closure.mjs";
 import {
   resolvePackagedNodePtyPrebuildPath,
@@ -646,6 +648,21 @@ async function writeInstallerProcessHelperDefine(context, archName) {
   );
 }
 
+/**
+ * [custom] product-name 把自定义 AUMID 注入 NSIS。
+ * 运行时（index.ts）读 CUSTOM_INSTALLER_IDENTITY.appUserModelId，NSIS 读 ZCODE_CUSTOM_APP_ID；
+ * 两边必须是同一个值，否则 Windows Shell 把快捷方式与运行中的窗口当成不同应用，任务栏图标回退。
+ * installer.nsh 里的字面量只作兜底，这里在 makensis 前覆盖它，避免两处硬编码漂移。
+ */
+async function writeCustomAppUserModelIdDefine() {
+  mkdirSync(join(desktopPackageRoot, "build", "generated"), { recursive: true });
+  await writeFile(
+    join(desktopPackageRoot, "build", "generated", "zcode-custom-aumid.nsh"),
+    `!define ZCODE_CUSTOM_APP_ID "${CUSTOM_INSTALLER_IDENTITY.appUserModelId}"\n`,
+    "utf8",
+  );
+}
+
 /** @type {import("electron-builder").Configuration} */
 export default {
   appId: desktopProductIdentity.appId,
@@ -801,6 +818,8 @@ export default {
         context,
         actualWindowsTarget?.arch ?? targetPlatform.arch,
       );
+      // [custom] product-name 注入自定义 AUMID，保证与运行时 setAppUserModelId 同源。
+      await writeCustomAppUserModelIdDefine();
       signWindowsHelper(context, "tools/runtime-host/zcode-runtime-host.exe");
       signWindowsHelper(context, "tools/runtime-host/zcode-installer-process-helper.exe");
     }
@@ -842,6 +861,19 @@ export default {
       );
     }
   },
+  // [custom] product-name 快捷方式图标必须落在安装目录根（$INSTDIR），供 installer.nsh 的
+  // CreateShortCut 直接引用。extraResources 只会进 resources/ 子目录，.lnk 引用不到，
+  // 所以这里单独用 extraFiles。图标与 exe 生命周期解耦：exe 被官方版覆盖时 .lnk 仍有图标，
+  // 不会再退回白色空白文件图标。
+  extraFiles:
+    targetPlatform.os === "win32"
+      ? [
+          {
+            from: `build/${CUSTOM_ICON_FILE_NAMES.shortcutIco}`,
+            to: CUSTOM_INSTALLER_IDENTITY.shortcutIconFileName,
+          },
+        ]
+      : [],
   extraResources: [
     ...(targetPlatform.os === "win32"
       ? [
@@ -903,7 +935,9 @@ export default {
       : []),
     {
       // Windows 独立图标：开发态和打包态都统一走同一套任务栏/窗口图标资源。
-      from: "build/icon_windows.png",
+      // [custom] product-name 自定义版改用官方图标的左右镜像版（custom-icon-assets.mjs 生成），
+      // 与官方版并排运行时可一眼分辨，且两版图标文件互不覆盖。
+      from: `build/${CUSTOM_ICON_FILE_NAMES.windowsPng}`,
       to: "icon_windows.png",
     },
     ...(targetPlatform.os === "win32"
@@ -911,7 +945,8 @@ export default {
           {
             // Windows 托盘图标：Tray 在打包态只能稳定读取 resources 下的独立资源。
             // 这里不复用窗口 PNG，避免通知区域在高 DPI 下退化成模糊缩放图。
-            from: "build/icon.ico",
+            // [custom] product-name 托盘图标同样用镜像版，与窗口图标保持一致。
+            from: `build/${CUSTOM_ICON_FILE_NAMES.trayIco}`,
             to: "tray_icon.ico",
           },
         ]
@@ -1038,6 +1073,11 @@ export default {
     target: ["nsis"],
     // 不指定时，非 ASCII 的显示名会让安装目录和 exe 名回退成包名或中文名。
     executableName: CUSTOM_WINDOWS_EXECUTABLE_NAME, // [custom] product-name
+    // [custom] product-name exe 内嵌图标改用镜像版。
+    // 根因：不显式配置时 electron-builder 默认取 build/icon.ico（官方图标，见 app-builder-lib 的
+    // winOptions 默认值），而任务栏图标、Alt-Tab 图标与文件资源管理器里的 exe 图标都取自 exe 内嵌图标，
+    // 只改窗口/托盘/快捷方式资源不会影响它们——这正是重装后任务栏图标仍是官方 Z 的原因。
+    icon: `build/${CUSTOM_ICON_FILE_NAMES.trayIco}`, // [custom] product-name
     artifactName: buildDesktopArtifactName("win"),
     verifyUpdateCodeSignature: true,
     signExts: [".node", ".dll"],

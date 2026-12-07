@@ -29,11 +29,44 @@
   !define ZCODE_INSTALL_MANIFEST_NAME ".zcode-install-manifest"
 !endif
 
+; [custom] product-name 自定义 AUMID 由 electron-builder.config.js 的 afterPack 落盘，
+; 与运行时 setAppUserModelId 读同一个 CUSTOM_INSTALLER_IDENTITY.appUserModelId。
+; 缺失时回退到下面的字面量，不阻断编译。
+!include /NONFATAL "${__FILEDIR__}\generated\zcode-custom-aumid.nsh"
+
 !ifndef ZCODE_UNINSTALLER_LOG_PATH
   !define ZCODE_UNINSTALLER_LOG_PATH "$TEMP\ZCode-uninstaller.log"
 !endif
 !ifndef ZCODE_UNINSTALLER_FUNCTION_PREFIX
   !define ZCODE_UNINSTALLER_FUNCTION_PREFIX "un."
+!endif
+
+; [custom] product-name 自定义版安装器身份隔离。
+; 根因：官方模板的 INSTALL_REGISTRY_KEY / UNINSTALL_REGISTRY_KEY 都由 APP_GUID（源自 appId）派生，
+; 快捷方式图标又直接指向 $appExe 索引 0。自定义版与官方版共用 appId 时，后装的一方会覆写先装一方
+; 的卸载注册表项，并让对方的 exe 被当作旧版本参与清理；exe 一旦被删或被替换，指向它的 .lnk 与卸载项
+; DisplayIcon 就退回白色空白图标。这里给自定义版独立注册表键与独立图标文件，两版并排共存、互不覆盖。
+; 数据目录由 runtimeApplicationName 决定，不经过这里，两版继续共用同一份配置。
+!ifndef ZCODE_CUSTOM_INSTALLER_IDENTITY
+  !define ZCODE_CUSTOM_INSTALL_REGISTRY_KEY "Software\ZCodeCustom"
+  !define ZCODE_CUSTOM_UNINSTALL_REGISTRY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZCodeCustom"
+  !define ZCODE_CUSTOM_SHORTCUT_ICON "custom-shortcut.ico"
+  !define ZCODE_CUSTOM_INSTALLER_IDENTITY
+!endif
+
+; [custom] product-name 快捷方式 AUMID 与注册表键改用自定义身份。
+; 官方模板用 !define /ifndef 定义这两个键，这里在 multiUser.nsh 之前抢先定义即可生效；
+; 只影响安装器注册（应用列表条目、开始菜单索引），不影响 exe 名、appId 与数据目录。
+; AUMID 必须与运行时（index.ts 的 setAppUserModelId）完全一致：官方要求打包态 AUMID 与
+; 快捷方式相同，否则 Shell 把它们当成不同应用，任务栏图标回退。运行时读
+; CUSTOM_INSTALLER_IDENTITY.appUserModelId，这里由 electron-builder.config.js 注入同一常量。
+!ifndef ZCODE_CUSTOM_APP_ID
+  !define ZCODE_CUSTOM_APP_ID "dev.zcode.app.custom"
+!endif
+!ifndef ZCODE_CUSTOM_IDENTITY_APPLIED
+  !define INSTALL_REGISTRY_KEY "Software\ZCodeCustom"
+  !define UNINSTALL_REGISTRY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZCodeCustom"
+  !define ZCODE_CUSTOM_IDENTITY_APPLIED
 !endif
 
 !ifdef BUILD_UNINSTALLER
@@ -656,17 +689,42 @@
 
     ; 修复原因：历史版本可能留下指向已移动 exe 的 .lnk，但无条件覆盖正确快捷方式会让
     ; 部分 Windows 11 丢失“所有应用”索引或用户固定关系，因此只修复目标不一致的项。
+    ; [custom] product-name 图标源改用随安装目录落盘的独立 .ico，不再指向 $appExe：
+    ; exe 被官方版覆盖或被旧版本清理删掉时，.lnk 仍能解析到自己的图标，不会退回白色空白图标。
     ClearErrors
-    CreateShortCut "${SHORTCUT_PATH}" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+    CreateShortCut "${SHORTCUT_PATH}" "$appExe" "" "$INSTDIR\${ZCODE_CUSTOM_SHORTCUT_ICON}" 0 "" "" "${APP_DESCRIPTION}"
     IfErrors ${LABEL_PREFIX}Failed ${LABEL_PREFIX}Succeeded
     ${LABEL_PREFIX}Failed:
       DetailPrint "Unable to repair shortcut: ${SHORTCUT_PATH}"
       ClearErrors
       Goto ${LABEL_PREFIX}Done
     ${LABEL_PREFIX}Succeeded:
-      WinShell::SetLnkAUMI "${SHORTCUT_PATH}" "${APP_ID}"
+      ; [custom] product-name AUMID 用自定义身份，避免与官方版在任务栏/开始菜单被当成同一应用互相挤占图标。
+      WinShell::SetLnkAUMI "${SHORTCUT_PATH}" "${ZCODE_CUSTOM_APP_ID}"
       ; 修复后的 .lnk 必须在最后一次写入后通知 Shell，避免开始菜单继续使用旧索引。
       System::Call 'Shell32::SHChangeNotify(i 0x00002000, i 0x0005, w "${SHORTCUT_PATH}", p 0)'
+    ${LABEL_PREFIX}Done:
+  ${endIf}
+!macroend
+
+; [custom] product-name 把已存在的 .lnk 图标改指向独立 .ico，并盖上自定义 AUMID。
+; 只改图标来源与 AUMID，不改 TargetPath（$appExe 保持官方名，用户配置路径继续共用）。
+; 图标文件随安装目录落盘，由 extraResources 映射（见 electron-builder.config.js）。
+; LABEL_PREFIX：NSIS label 是 section 全局作用域，本宏在 customInstall 里插入两次，
+; 固定 label 名会撞 "already declared in section"（2026-12-06 打包实测），按
+; ZCodeRepairShortcutIfNeeded 的既有惯例把前缀参数化，调用点各给唯一前缀。
+!macro ZCodeRetargetShortcutIcon SHORTCUT_PATH LABEL_PREFIX
+  ${if} ${FileExists} "${SHORTCUT_PATH}"
+    ClearErrors
+    CreateShortCut "${SHORTCUT_PATH}" "$appExe" "" "$INSTDIR\${ZCODE_CUSTOM_SHORTCUT_ICON}" 0 "" "" "${APP_DESCRIPTION}"
+    IfErrors ${LABEL_PREFIX}Failed 0
+    WinShell::SetLnkAUMI "${SHORTCUT_PATH}" "${ZCODE_CUSTOM_APP_ID}"
+    ; 最后一次写入后必须通知 Shell，否则开始菜单与任务栏继续用旧图标索引。
+    System::Call 'Shell32::SHChangeNotify(i 0x00002000, i 0x0005, w "${SHORTCUT_PATH}", p 0)'
+    Goto ${LABEL_PREFIX}Done
+    ${LABEL_PREFIX}Failed:
+      DetailPrint "Unable to retarget shortcut icon: ${SHORTCUT_PATH}"
+      ClearErrors
     ${LABEL_PREFIX}Done:
   ${endIf}
 !macroend
@@ -689,11 +747,26 @@
   ; 修复原因：手动覆盖没有 --updated，继承旧快捷方式时仍需检查目标；首次安装没有旧项，
   ; 不应额外启动 PowerShell。用户已删除的快捷方式也不会重建。
   ; assisted installer 完成页始终直接运行本次安装落盘的 exe。
+  ; [custom] product-name 首次安装的快捷方式由官方模板创建，图标仍指向 $appExe。
+  ; 这里把新建的 .lnk 图标改指向随安装目录落盘的独立 .ico，避免 exe 被官方版覆盖后图标变白。
+  !ifndef BUILD_UNINSTALLER
+    !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT
+      !insertmacro ZCodeRetargetShortcutIcon "$newStartMenuLink" zcodeStartMenuIconRetarget
+    !endif
+    !ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT
+      !insertmacro ZCodeRetargetShortcutIcon "$newDesktopLink" zcodeDesktopIconRetarget
+    !endif
+  !endif
   ; 修复原因：安装信息键的 InstallLocation 用于旧卸载器路径解析；卸载注册表键也写入相同值，
   ; 避免 Windows 应用列表中的卸载项长期为空，并为后续迁移提供确定目录。
   WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"
   !ifdef UNINSTALL_REGISTRY_KEY_2
     WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY_2}" InstallLocation "$INSTDIR"
+  !endif
+  ; [custom] product-name 卸载项图标同样解耦 exe：官方模板写 "$appExe,0"，
+  ; exe 被覆盖时「应用和功能」里的图标会一起失效，这里改指向独立 .ico。
+  !ifndef BUILD_UNINSTALLER
+    WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "DisplayIcon" "$INSTDIR\${ZCODE_CUSTOM_SHORTCUT_ICON},0"
   !endif
   StrCpy $launchLink "$appExe"
   !ifndef BUILD_UNINSTALLER

@@ -1,7 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   PET_CORNERS,
-  PET_DISPLAYS,
   PET_FONT_FAMILIES,
   PET_FONT_SIZE_MAX,
   PET_FONT_SIZE_MIN,
@@ -21,7 +20,6 @@ import {
   SelectValue,
 } from "@/components/ui/select.js";
 import { Switch } from "@/components/ui/switch.js";
-import { Textarea } from "@/components/ui/textarea.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
 import { SettingsGroupCard, SettingsRow } from "@/settings/SettingsPageParts.js";
 import type { customSettingsMessages } from "./messages.js";
@@ -62,12 +60,9 @@ function getDiff(pet: DesktopPetSettings, globals: DesktopPetGlobals, data: Form
   const marginX = numberField(data, "marginX");
   const marginY = numberField(data, "marginY");
   const corner = PET_CORNERS.find((option) => option === data.get("corner"));
-  const display = PET_DISPLAYS.find((option) => option === data.get("display"));
   const fixedEnabled = data.has("fixed");
   const workStatusEnabled = data.has("workStatus");
-  const whisperEnabled = data.has("whisper");
   const name = textField(data, "name");
-  const persona = textField(data, "persona");
   const position = {
     ...(corner && corner !== pet.position.corner ? { corner } : {}),
     ...(marginX !== undefined && marginX !== pet.position.marginX ? { marginX } : {}),
@@ -75,15 +70,13 @@ function getDiff(pet: DesktopPetSettings, globals: DesktopPetGlobals, data: Form
   };
   const changes: DesktopPetUpdate["changes"] = {
     ...(size !== undefined && size !== pet.size ? { size } : {}),
-    ...(display && display !== pet.display ? { display } : {}),
+    // 「显示位置」已合并为「应用内 / 桌面」两种模式，host 的 display 字段不再由表单编辑。
+    // 选中的角色统一归一为桌面可见：渲染端按 display 过滤宠物，停在 web / none 时桌宠窗里没有宠物；
+    // 其余角色由 pet-settings 的排他逻辑隐藏，所以这一项同时承担「切换显示哪只角色」。
+    ...(pet.display !== "desktop" ? { display: "desktop" as const } : {}),
     ...(fixedEnabled !== pet.fixedEnabled ? { fixedEnabled } : {}),
     ...(workStatusEnabled !== pet.workStatusEnabled ? { workStatusEnabled } : {}),
-    ...(whisperEnabled !== pet.whisperEnabled ? { whisperEnabled } : {}),
     ...(name && name !== pet.name ? { name } : {}),
-    // 空串 = 清除实例级人设（回落条目级）；原本人设为空且没填 = 不改动。
-    ...(persona !== (pet.whisperPrompt ?? "")
-      ? { whisperPrompt: persona === "" ? null : persona }
-      : {}),
     ...(Object.keys(position).length ? { position } : {}),
   };
 
@@ -124,6 +117,7 @@ function getDiff(pet: DesktopPetSettings, globals: DesktopPetGlobals, data: Form
 function PetChoice({
   name,
   label,
+  description,
   value,
   options,
   onValueChange,
@@ -131,6 +125,7 @@ function PetChoice({
 }: {
   name?: string;
   label: string;
+  description?: ReactNode;
   value: string;
   options: { value: string; label: string }[];
   onValueChange?: (value: string) => void;
@@ -139,6 +134,7 @@ function PetChoice({
   return (
     <SettingsRow
       label={label}
+      description={description}
       control={
         <Select
           name={name}
@@ -203,7 +199,7 @@ export function PetSettings({ messages }: { messages: Messages }) {
     };
   }, [petSettings, revision]);
 
-  // 显示范围归 pet-overlay 所有；这里只读当前值，开关切换立即生效（不进表单提交）。
+  // 「显示位置」归 pet-overlay 所有；这里只读当前值，切换立即生效并持久化（不进表单提交）。
   useEffect(() => {
     let current = true;
     const read = petSettings?.readScope() ?? Promise.resolve({ status: "unavailable" } as const);
@@ -251,8 +247,14 @@ export function PetSettings({ messages }: { messages: Messages }) {
     setScopeFeedback(undefined);
     try {
       const value = await petSettings.updateScope({ appOnly });
-      setScope(value);
-      setScopeFeedback(value.status === "ready" ? "scopeSaved" : "scopeFailed");
+      if (value.status === "ready") {
+        setScope(value);
+        setScopeFeedback("scopeSaved");
+      } else {
+        // 切换没生效：回读真实状态，让选择器与实际显示位置保持一致。
+        setScope(await petSettings.readScope().catch(() => value));
+        setScopeFeedback("scopeFailed");
+      }
     } catch {
       setScopeFeedback("scopeFailed");
     } finally {
@@ -369,22 +371,21 @@ export function PetSettings({ messages }: { messages: Messages }) {
           </>
         }
       />
-      <SettingsRow
-        label={messages.appOnly}
+      <PetChoice
+        label={messages.display}
         description={
           <span role="status">
-            {scopeReady ? messages.appOnlyHint : messages.scopeUnavailable}
+            {scopeReady ? messages.displayHint : messages.scopeUnavailable}
             {scopeFeedback ? ` ${messages[scopeFeedback]}` : ""}
           </span>
         }
-        control={
-          <Switch
-            aria-label={messages.appOnly}
-            checked={scopeReady ? scope.scope.appOnly : false}
-            disabled={!scopeReady || scopeSaving || saving}
-            onCheckedChange={(value) => void applyScope(value)}
-          />
-        }
+        value={scopeReady && scope.scope.appOnly ? "app" : "desktop"}
+        options={[
+          { value: "app", label: messages.displayApp },
+          { value: "desktop", label: messages.displayDesktop },
+        ]}
+        disabled={!scopeReady || scopeSaving || saving}
+        onValueChange={(value) => void applyScope(value === "app")}
       />
       <form key={`${pet.id}:${formRevision}`} onSubmit={save}>
         <SectionTitle>{messages.petSection}</SectionTitle>
@@ -433,18 +434,10 @@ export function PetSettings({ messages }: { messages: Messages }) {
           options={PET_CORNERS.map((value) => ({ value, label: messages[value] }))}
           disabled={saving}
         />
-        <PetChoice
-          name="display"
-          label={messages.display}
-          value={pet.display}
-          options={PET_DISPLAYS.map((value) => ({ value, label: messages[value] }))}
-          disabled={saving}
-        />
         {(
           [
             ["fixed", pet.fixedEnabled],
             ["workStatus", pet.workStatusEnabled],
-            ["whisper", pet.whisperEnabled],
           ] as const
         ).map(([name, checked]) => (
           <SettingsRow
@@ -460,19 +453,6 @@ export function PetSettings({ messages }: { messages: Messages }) {
             }
           />
         ))}
-        <SettingsRow
-          label={messages.persona}
-          description={messages.personaHint}
-          control={null}
-          detail={
-            <Textarea
-              name="persona"
-              aria-label={messages.persona}
-              defaultValue={pet.whisperPrompt ?? ""}
-              disabled={saving}
-            />
-          }
-        />
         <SectionTitle>{messages.globalSection}</SectionTitle>
         {(
           [

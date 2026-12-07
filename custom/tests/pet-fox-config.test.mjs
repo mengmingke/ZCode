@@ -52,7 +52,12 @@ test("首次部署写完整模板；重部署保留用户改过的宠物字段�
   assert.equal(first.pets[0].id, "glm-fox");
   assert.equal(first.pets[0].display, "desktop");
   assert.deepEqual(first.animations, template.animations);
-  assert.equal(first.whisperPrompt, template.whisperPrompt);
+  // 人设（whisperPrompt）不再随模板部署：桌宠没有 AI 对话能力，设置页也没有该入口。
+  assert.equal("whisperPrompt" in template, false);
+  assert.equal("whisperPrompt" in first, false);
+  // 碎碎念同样依赖模型：模板默认关闭（r10），自动轮询不再空转失败。
+  assert.equal(template.pets[0].whisperEnabled, false);
+  assert.equal(first.pets[0].whisperEnabled, false);
 
   const previous = {
     id: "glm-fox",

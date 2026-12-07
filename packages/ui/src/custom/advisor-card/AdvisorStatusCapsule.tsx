@@ -100,39 +100,46 @@ export function AdvisorConsultDetails({
       className="flex flex-col gap-2 text-ui-sm text-foreground-subtle"
       data-testid="advisor-card-details"
     >
-      <p className="flex items-center gap-2" data-advisor-state={latest.state}>
-        <span
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-ui-xs leading-4",
-            STATE_PILL[latest.state],
-          )}
-        >
+      <section
+        key={latest.consultId}
+        className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
+      >
+        <h3 className="text-ui-sm font-semibold text-foreground">{messages.latestHeading}</h3>
+        <p className="flex items-center gap-2" data-advisor-state={latest.state}>
           <span
-            aria-hidden="true"
-            className={latest.state === "consulting" ? CONSULTING_MOTION : undefined}
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-ui-xs leading-4",
+              STATE_PILL[latest.state],
+            )}
           >
-            <Icon className="size-3" />
+            <span
+              aria-hidden="true"
+              className={latest.state === "consulting" ? CONSULTING_MOTION : undefined}
+            >
+              <Icon className="size-3" />
+            </span>
+            {messages.stateLabels[latest.state]}
           </span>
-          {messages.stateLabels[latest.state]}
-        </span>
-        <span className="truncate text-foreground-subtlest">
-          {messages.triggerLabels[latest.trigger]} · {messages.tierLabels[latest.tier]}
-        </span>
-      </p>
-      <ConsultDetailFields row={latest} messages={messages} scope="advisor-card" />
+          <span className="truncate text-foreground-subtlest">
+            {messages.triggerLabels[latest.trigger]} · {messages.tierLabels[latest.tier]}
+          </span>
+        </p>
+        <ConsultDetailFields row={latest} messages={messages} scope="advisor-card" />
+      </section>
       {model.history.length > 0 ? (
-        <section className="flex flex-col gap-1" data-testid="advisor-card-history">
-          <h4 className="text-ui-xs text-foreground-subtlest">{messages.historyHeading}</h4>
-          <ul className="flex flex-col gap-0.5">
+        <section className="flex flex-col gap-1.5 pt-1" data-testid="advisor-card-history">
+          <h3 className="text-ui-sm font-semibold text-foreground">{messages.historyHeading}</h3>
+          <ul className="flex flex-col gap-1.5">
             {model.history.map((entry) => (
               <li
                 key={entry.consultId}
+                className="rounded-lg border border-border bg-card"
                 data-testid="advisor-card-history-item"
                 data-advisor-state={entry.state}
               >
                 {/* 历史条目可展开看完整详情（2026-12-05 用户裁决）：摘要行常驻，详情按需展开。 */}
                 <Collapsible>
-                  <CollapsibleTrigger className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-ui-sm text-foreground-subtle hover:bg-surface-hover">
+                  <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-ui-sm text-foreground-subtle hover:bg-surface-hover">
                     <span>{messages.triggerLabels[entry.trigger]}</span>
                     <span className="text-foreground-subtlest">
                       {messages.tierLabels[entry.tier]}
@@ -144,7 +151,7 @@ export function AdvisorConsultDetails({
                     />
                   </CollapsibleTrigger>
                   <CollapsibleContent>
-                    <div className="flex flex-col gap-2 px-1 pb-1 pt-1.5">
+                    <div className="flex flex-col gap-2 border-t border-border px-3 py-2">
                       <ConsultDetailFields
                         row={entry}
                         messages={messages}
@@ -204,9 +211,20 @@ function ConsultDetailFields({
         </AdvisorDetailBlock>
       ) : null}
       {row.reasoningText ? (
-        <AdvisorDetailBlock heading={messages.reasoningHeading} testId={`${scope}-reasoning`}>
-          {row.reasoningText}
-        </AdvisorDetailBlock>
+        <Collapsible data-testid={`${scope}-reasoning`}>
+          <CollapsibleTrigger className="flex items-center gap-1 rounded py-1 text-ui-sm text-foreground-subtle hover:text-foreground">
+            <ChevronDownIcon
+              aria-hidden="true"
+              className="size-3 -rotate-90 [[data-state=open]>&]:rotate-0"
+            />
+            {messages.reasoningHeading}
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <p className="whitespace-pre-wrap break-words border-l border-border pl-2 text-foreground">
+              {row.reasoningText}
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
       ) : null}
       {row.model ? (
         <AdvisorDetailBlock heading={messages.modelHeading} testId={`${scope}-model`}>

@@ -24,6 +24,7 @@ export interface AdvisorCardMessages {
   usageOutput: string;
   usageReasoning: string;
   skipReasonHeading: string;
+  latestHeading: string;
   historyHeading: string;
   truncatedHint: string;
 }
@@ -66,6 +67,7 @@ const MESSAGES: Partial<Record<Locale, AdvisorCardMessages>> = {
     usageOutput: "输出",
     usageReasoning: "思考",
     skipReasonHeading: "原因",
+    latestHeading: "最新咨询",
     historyHeading: "最近咨询",
     truncatedHint: "更早的咨询记录已丢弃",
   },
@@ -105,6 +107,7 @@ const MESSAGES: Partial<Record<Locale, AdvisorCardMessages>> = {
     usageOutput: "output",
     usageReasoning: "reasoning",
     skipReasonHeading: "Reason",
+    latestHeading: "Latest consult",
     historyHeading: "Recent consults",
     truncatedHint: "Earlier consults were dropped",
   },

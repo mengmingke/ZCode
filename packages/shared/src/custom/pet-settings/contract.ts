@@ -32,13 +32,14 @@ const editableFields = {
   display: z.enum(PET_DISPLAYS),
   fixedEnabled: z.boolean(),
   workStatusEnabled: z.boolean(),
-  whisperEnabled: z.boolean(),
-  /** 实例级人设；`null` = 清除（回落条目级人设），表单用空串表示。 */
-  whisperPrompt: z.string().nullable(),
   name: z.string().trim().min(1).max(64),
 };
 
-/** 读回值：host 合并后一定带 name / whisperEnabled；whisperPrompt 只在实例级写了人设时出现。 */
+/**
+ * 读回值：host 合并后一定带 name。
+ * 人设（`whisperPrompt`）与碎碎念开关（`whisperEnabled`）不再暴露：桌宠没有 AI 对话能力，
+ * 设置页不提供入口；host 配置里已有的这两个字段按「未公开字段」原样保留，不读也不写。
+ */
 export const desktopPetSettingsSchema = z.object({
   id: petIdSchema,
   name: z.string(),
@@ -46,8 +47,6 @@ export const desktopPetSettingsSchema = z.object({
   display: z.enum(PET_DISPLAYS),
   fixedEnabled: z.boolean(),
   workStatusEnabled: z.boolean(),
-  whisperEnabled: z.boolean().default(false),
-  whisperPrompt: z.string().optional(),
   position: z.object(positionFields),
 });
 
