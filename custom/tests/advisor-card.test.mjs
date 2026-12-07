@@ -2,15 +2,26 @@
 // 运行：TSX_TSCONFIG_PATH=packages/ui/tsconfig.json node --import tsx --test custom/tests/advisor-card.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { test } from "node:test";
-import {
-  AdvisorConsultDetails,
-  AdvisorStatusCapsule,
-} from "../../packages/ui/src/custom/advisor-card/AdvisorStatusCapsule.tsx";
 import { buildAdvisorCardModel } from "../../packages/ui/src/custom/advisor-card/advisorCardJoin.ts";
 import { getAdvisorCardMessages } from "../../packages/ui/src/custom/advisor-card/messages.ts";
+
+// 官方 v4.2.0 起 StatusCapsule 的依赖链经过 file-menu 的 CSS 和插件图标，而 Node 不加载这些静态资源；
+// 本检查只验渲染出的标记，资源内容不参与，所以按打包器的约定把资源 URL 作为默认导出给出去。
+// 静态导入会在钩子生效前加载整张依赖图，只能动态导入。
+const STATIC_ASSET = /\.(?:css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf)$/;
+registerHooks({
+  load(url, context, nextLoad) {
+    return url.startsWith("file:") && STATIC_ASSET.test(url)
+      ? { format: "module", source: `export default ${JSON.stringify(url)};`, shortCircuit: true }
+      : nextLoad(url, context);
+  },
+});
+const { AdvisorConsultDetails, AdvisorStatusCapsule } =
+  await import("../../packages/ui/src/custom/advisor-card/AdvisorStatusCapsule.tsx");
 
 const render = (props) => renderToStaticMarkup(createElement(AdvisorStatusCapsule, props));
 const renderDetails = (state, locale = "zh-CN") =>
