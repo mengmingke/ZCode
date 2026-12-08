@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CUSTOM_RELEASE_NUMBER } from "./custom-product-name.mjs"; // [custom] version-suffix
 
 const require = createRequire(import.meta.url);
 const moduleDir = import.meta.dirname;
@@ -84,7 +85,10 @@ export function collectBuildMetadata() {
   const desktopPackageJson = readJson(resolve(desktopDir, "package.json"));
 
   return {
-    appVersion: normalizeVersion(rootPackageJson.version),
+    // [custom] version-suffix 自定义发版号 = 官方版本号 + .xm.{N}；根 package.json 保持官方值，
+    // 每次自定义发版 bump custom-product-name.mjs 里的 CUSTOM_RELEASE_NUMBER。
+    // exe 元数据、app.asar、产物文件名与 About 显示都从这里取值，不要在其它点二次拼接。
+    appVersion: `${normalizeVersion(rootPackageJson.version)}.xm.${CUSTOM_RELEASE_NUMBER}`,
     minCompatibleVersion: normalizeVersion(
       rootPackageJson.zcodeCompatibility?.minCompatibleVersion ?? rootPackageJson.version,
     ),

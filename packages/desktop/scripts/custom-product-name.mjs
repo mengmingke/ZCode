@@ -13,6 +13,13 @@ export const CUSTOM_PRODUCT_NAME = "贼Code";
 export const CUSTOM_WINDOWS_EXECUTABLE_NAME = "ZCode";
 
 /**
+ * 自定义发版序号 N：安装包版本号 = 官方版本号 + `.xm.{N}`（如 `4.2.0.xm.1`）。
+ * 根 package.json 保持官方值不动（上游同步 diff、更新比较都按官方版本走），
+ * 每次自定义发版在这里 bump N，换官方基线后重置为 1。规格见 docs/custom/version-suffix.md。
+ */
+export const CUSTOM_RELEASE_NUMBER = 1;
+
+/**
  * 自定义版在安装器层的独立身份。appId 保持官方值不变（它不参与数据目录），
  * 这里只隔离「谁覆盖谁」的三条通道：安装信息键、卸载注册表键、快捷方式图标来源。
  *

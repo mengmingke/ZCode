@@ -5,6 +5,8 @@
  */
 export const CUSTOM_PRODUCT_NAME: string;
 export const CUSTOM_WINDOWS_EXECUTABLE_NAME: string;
+/** 自定义发版序号 N，安装包版本号 = 官方版本号 + `.xm.{N}`。 */
+export const CUSTOM_RELEASE_NUMBER: number;
 
 export interface CustomInstallerIdentity {
   /** 自定义版安装信息键（electron-builder 默认 `Software\${APP_GUID}`）。 */
