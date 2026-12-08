@@ -17,6 +17,11 @@
 2. `N` 在 `packages/desktop/scripts/custom-product-name.mjs` 的 `CUSTOM_RELEASE_NUMBER` 维护：同一官方基线内每次自定义发版 +1，换官方基线后重置为 1。
 3. 后缀只在 `collectBuildMetadata()` 一处拼接；`minCompatibleVersion` 保持官方值（semver 安全，供更新兼容性比较）。
 
+## 已知限制
+
+- **版本比较不认识 N**：自动更新链路的比较函数（`autoUpdater.ts` 的 `isVersionGreaterThan`、`shouldDiscardStalePendingReleaseNotes`）用 `semver.coerce`，`4.2.0.xm.1` 与 `4.2.0.xm.2` 都被压成 `4.2.0`——**N 的递增不参与大小比较**。自定义构建已禁用自动更新（`docs/custom/no-auto-update.md`），当前无功能影响；升级判断永远以官方段为准，不要指望 bump N 能触发任何"更新到新版本"的逻辑。
+- Windows exe 的 FileVersion 数字部分只含 `4.2.0.0`（后缀不进数字资源）；ProductVersion 字符串、安装包文件名、`app.asar` 内 package.json 与 About 显示都带完整后缀。
+
 ## 验收
 
 - `node --import tsx --test custom/tests/version-suffix.test.mjs`。
