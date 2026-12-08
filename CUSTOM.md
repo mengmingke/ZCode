@@ -102,6 +102,26 @@ git tag custom-v<官方版本>+<序号>
 git push mine custom-v<官方版本>+<序号>
 ```
 
+推送前钩子（`.husky/pre-push`）有三条规则会拦住上面最后两步（2026-12-08 同步 v4.2.0 时逐条踩到），都按规则处理，不要用 `--no-verify`：
+
+- 每个被推送的引用（标签先剥到 commit）必须等于当前 HEAD。标签不要和别的提交放进同一次 `git push`。
+- 推新标签时远端还没有 SHA，工程测试的选择器会退回 `origin/staging`（公开仓库没有这个分支）而失败。推送时显式给基线，钩子照常完整运行：
+
+  ```sh
+  ZCODE_AFFECTED_TEST_BASE=<上一个已推送的提交> git push mine custom-v<官方版本>+<序号>
+  ```
+
+- `mine/main` 要跟着官方主干走时（可选），推送目标不是 `custom/main` 的 HEAD，要先有 `main` 的干净检出。主检出里可能有只在 `custom/*` 上被忽略的未跟踪文件（如根目录 `Temp/`），这时用独立工作树：
+
+  ```sh
+  git worktree add --detach <临时目录> main
+  cd <临时目录>
+  pnpm install --frozen-lockfile --ignore-scripts
+  node node_modules/husky/bin.js     # 上一步跳过了 prepare；不生成 .husky/_ 推送时就没有钩子
+  git push mine main
+  cd - && git worktree remove --force <临时目录>
+  ```
+
 冲突的固定解法：
 
 - `pnpm-lock.yaml`：取上游版本，重跑 `pnpm install` 生成，不手改。
